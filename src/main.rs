@@ -1,0 +1,151 @@
+use clap::Parser;
+use legirons::{cli, ipc, policy, supervisor, wrappers};
+use std::ffi::OsString;
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt;
+use std::os::unix::process::ExitStatusExt;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+fn main() -> ExitCode {
+    if wrappers::detect_wrapper_mode() {
+        return run_git_wrapper();
+    }
+
+    let cli = cli::CliArgs::parse();
+    let cli::Subcommand::Run { command, args } = &cli.subcommand;
+    let run_id = cli.run_id();
+    let run_dir = match cli.run_dir(&run_id) {
+        Ok(path) => path,
+        Err(error) => return fail(&format!("cannot create run directory: {error:#}")),
+    };
+    let cwd = match std::env::current_dir() {
+        Ok(path) => path,
+        Err(error) => return fail(&format!("cannot determine current directory: {error}")),
+    };
+
+    let mut supervisor = supervisor::Supervisor::new(run_id, run_dir);
+    match supervisor.run(command, args, &cwd.to_string_lossy()) {
+        Ok(status) => exit_status_code(status),
+        Err(error) => fail(&format!("{error:#}")),
+    }
+}
+
+fn exit_status_code(status: std::process::ExitStatus) -> ExitCode {
+    if let Some(code) = status.code() {
+        return ExitCode::from(code as u8);
+    }
+    let signal = status.signal().unwrap_or(1);
+    ExitCode::from((128 + signal).min(255) as u8)
+}
+
+fn run_git_wrapper() -> ExitCode {
+    let socket = match std::env::var_os("LEGIRONS_CONTROL_SOCKET") {
+        Some(value) => PathBuf::from(value),
+        None => return fail("LEGIRONS_CONTROL_SOCKET is not set; refusing intercepted action"),
+    };
+    let token = match std::env::var("LEGIRONS_RUN_TOKEN") {
+        Ok(value) if !value.is_empty() => value,
+        _ => return fail("LEGIRONS_RUN_TOKEN is not set; refusing intercepted action"),
+    };
+    let cwd = match std::env::current_dir() {
+        Ok(path) => path,
+        Err(_) => return fail("cannot determine current directory; refusing intercepted action"),
+    };
+    let expected_executable = match wrappers::discover_real_binary("git") {
+        Some(path) => path,
+        None => return fail("cannot resolve real git executable; refusing intercepted action"),
+    };
+
+    let execution_args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    let mut logical_argv = Vec::with_capacity(execution_args.len() + 1);
+    logical_argv.push("git".to_owned());
+    for argument in &execution_args {
+        let Some(argument) = argument.to_str() else {
+            return fail(
+                "non-UTF-8 git argument cannot be authorized; refusing intercepted action",
+            );
+        };
+        logical_argv.push(argument.to_owned());
+    }
+
+    let response = match ipc::connect_and_request(&socket, &token, "git", &logical_argv, &cwd) {
+        Ok(response) => response,
+        Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
+            return fail("invalid control plane response; refusing intercepted action")
+        }
+        Err(_) => return fail("control plane unavailable; refusing intercepted action"),
+    };
+
+    match response.decision.as_str() {
+        "allow" | "allow_and_log" => {
+            let Some(authorization) = response.authorization else {
+                return fail(
+                    "control plane omitted the authorized action; refusing intercepted action",
+                );
+            };
+            let Some(cwd_text) = cwd.to_str() else {
+                return fail("non-UTF-8 cwd cannot be authorized; refusing intercepted action");
+            };
+            if authorization.argv != logical_argv || authorization.cwd != cwd_text {
+                return fail(
+                    "control plane authorized a different action; refusing intercepted action",
+                );
+            }
+            if authorization.executable != expected_executable
+                || !valid_resolved_executable(&authorization.executable)
+            {
+                return fail(
+                    "control plane returned a mismatched git executable; refusing intercepted action",
+                );
+            }
+            let error = std::process::Command::new(&authorization.executable)
+                .args(&execution_args)
+                .exec();
+            fail(&format!(
+                "cannot execute resolved git '{}': {error}",
+                authorization.executable.display()
+            ))
+        }
+        "deny" => {
+            let operation = policy::git_operation(&logical_argv);
+            if operation.is_empty() {
+                eprintln!("legirons: blocked `git`");
+            } else {
+                eprintln!("legirons: blocked `git {operation}`");
+            }
+            eprintln!(
+                "rule: {}",
+                response.rule_id.as_deref().unwrap_or("policy.denied")
+            );
+            eprintln!(
+                "reason: {}",
+                response
+                    .reason
+                    .as_deref()
+                    .unwrap_or("policy denied the action")
+            );
+            ExitCode::from(1)
+        }
+        _ => fail("invalid control plane decision; refusing intercepted action"),
+    }
+}
+
+fn valid_resolved_executable(path: &Path) -> bool {
+    if !path.is_absolute() {
+        return false;
+    }
+    let Ok(canonical) = std::fs::canonicalize(path) else {
+        return false;
+    };
+    if canonical != path {
+        return false;
+    }
+    std::fs::metadata(path)
+        .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
+}
+
+fn fail(message: &str) -> ExitCode {
+    eprintln!("legirons: {message}");
+    ExitCode::from(1)
+}

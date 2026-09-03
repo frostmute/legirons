@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'none'; font-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>Legirons Operator Console</title>
+  <link rel="stylesheet" href="app.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header class="masthead">
+    <div>
+      <p class="eyebrow">Local operator console</p>
+      <h1>LEGIRONS</h1>
+    </div>
+    <div id="connection" class="connection connection--loading" role="status" aria-live="polite">
+      <span class="connection__dot" aria-hidden="true"></span>
+      <span id="connection-label">Connecting</span>
+    </div>
+  </header>
+
+  <main>
+    <section class="panel run-panel" aria-labelledby="run-heading">
+      <div class="section-heading">
+        <div>
+          <p class="section-index">01</p>
+          <h2 id="run-heading">Run</h2>
+        </div>
+        <span id="run-status" class="run-status">Unknown</span>
+      </div>
+      <dl class="run-grid">
+        <div class="run-command">
+          <dt>Command</dt>
+          <dd id="run-command">Unavailable</dd>
+        </div>
+        <div>
+          <dt>PID</dt>
+          <dd id="run-pid">—</dd>
+        </div>
+        <div>
+          <dt>Elapsed</dt>
+          <dd id="run-elapsed">—</dd>
+        </div>
+        <div class="run-cwd">
+          <dt>Working directory</dt>
+          <dd id="run-cwd">Unavailable</dd>
+        </div>
+        <div>
+          <dt>Run ID</dt>
+          <dd id="run-id">Unavailable</dd>
+        </div>
+      </dl>
+    </section>
+
+    <section class="panel manifest-panel" aria-labelledby="manifest-heading">
+      <div class="section-heading">
+        <div>
+          <p class="section-index">02</p>
+          <h2 id="manifest-heading">Exact enforcement manifest</h2>
+        </div>
+        <p class="manifest-note">Scope, not marketing</p>
+      </div>
+      <div id="manifest" class="manifest" aria-live="polite">
+        <p class="empty-state">Waiting for authoritative run state.</p>
+      </div>
+    </section>
+
+    <div class="workspace">
+      <section class="panel activity-panel" aria-labelledby="activity-heading">
+        <div class="section-heading">
+          <div>
+            <p class="section-index">03</p>
+            <h2 id="activity-heading">Bounded activity</h2>
+          </div>
+          <span id="activity-count" class="activity-count">0 events</span>
+        </div>
+        <ol id="activity" class="activity" aria-live="polite" aria-relevant="additions text">
+          <li class="empty-state">No activity received.</li>
+        </ol>
+      </section>
+
+      <aside class="panel approval-panel" aria-labelledby="approval-heading">
+        <div class="section-heading">
+          <div>
+            <p class="section-index">04</p>
+            <h2 id="approval-heading">Approval</h2>
+          </div>
+          <span id="approval-state" class="approval-state">None pending</span>
+        </div>
+
+        <div id="approval-empty" class="approval-empty">
+          <p>No pending approval.</p>
+          <p>The console never creates authority; it can only resolve the run's current request.</p>
+        </div>
+
+        <div id="approval-request" class="approval-request" hidden>
+          <p class="approval-alert">Approval required</p>
+          <dl class="approval-details">
+            <div>
+              <dt>Exact argv</dt>
+              <dd><code id="approval-argv"></code></dd>
+            </div>
+            <div>
+              <dt>Working directory</dt>
+              <dd><code id="approval-cwd"></code></dd>
+            </div>
+            <div>
+              <dt>Rule</dt>
+              <dd><code id="approval-rule"></code></dd>
+            </div>
+            <div>
+              <dt>Reason</dt>
+              <dd id="approval-reason"></dd>
+            </div>
+            <div>
+              <dt>Approval ID</dt>
+              <dd><code id="approval-id"></code></dd>
+            </div>
+          </dl>
+          <div class="approval-actions">
+            <button id="approve-button" class="button button--approve" type="button">Approve Once</button>
+            <button id="deny-button" class="button button--deny" type="button">Deny</button>
+          </div>
+        </div>
+      </aside>
+    </div>
+  </main>
+
+  <footer class="control-bar">
+    <div id="notice" class="notice" role="status" aria-live="assertive">Waiting for state.</div>
+    <button id="kill-button" class="button button--kill" type="button" disabled>Kill Run</button>
+  </footer>
+</body>
+</html>

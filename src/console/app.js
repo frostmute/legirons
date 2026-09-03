@@ -1,0 +1,480 @@
+(() => {
+  "use strict";
+
+  const POLL_INTERVAL_MS = 750;
+  const REQUEST_TIMEOUT_MS = 5000;
+  const MAX_ACTIVITY_ROWS = 100;
+  const TERMINAL_STATUSES = new Set(["kill_requested", "exited"]);
+  const ACTIVE_STATUSES = new Set(["starting", "running"]);
+  const APPROVAL_ID_PATTERN = /^[A-Za-z0-9._:-]{1,200}$/;
+
+  const bearerToken = (() => {
+    const fragment = window.location.hash;
+    window.history.replaceState(null, document.title, `${window.location.pathname}${window.location.search}`);
+    const parameters = new URLSearchParams(fragment.startsWith("#") ? fragment.slice(1) : fragment);
+    const token = parameters.get("token");
+    return token && token.length > 0 ? token : null;
+  })();
+
+  const elements = {
+    connection: document.getElementById("connection"),
+    connectionLabel: document.getElementById("connection-label"),
+    runStatus: document.getElementById("run-status"),
+    runCommand: document.getElementById("run-command"),
+    runPid: document.getElementById("run-pid"),
+    runElapsed: document.getElementById("run-elapsed"),
+    runCwd: document.getElementById("run-cwd"),
+    runId: document.getElementById("run-id"),
+    manifest: document.getElementById("manifest"),
+    activity: document.getElementById("activity"),
+    activityCount: document.getElementById("activity-count"),
+    approvalState: document.getElementById("approval-state"),
+    approvalEmpty: document.getElementById("approval-empty"),
+    approvalRequest: document.getElementById("approval-request"),
+    approvalArgv: document.getElementById("approval-argv"),
+    approvalCwd: document.getElementById("approval-cwd"),
+    approvalRule: document.getElementById("approval-rule"),
+    approvalReason: document.getElementById("approval-reason"),
+    approvalId: document.getElementById("approval-id"),
+    approveButton: document.getElementById("approve-button"),
+    denyButton: document.getElementById("deny-button"),
+    killButton: document.getElementById("kill-button"),
+    notice: document.getElementById("notice"),
+  };
+
+  let latestState = null;
+  let displayedApprovalId = null;
+  let submittedApprovalId = null;
+  let controlsTrusted = false;
+  let submittedKillRunId = null;
+  let requestInFlight = false;
+  let mutationNoticeSticky = false;
+  let stopped = false;
+
+  function text(value, fallback = "Unavailable") {
+    if (typeof value === "string" && value.length > 0) {
+      return value;
+    }
+    if (typeof value === "number" && Number.isFinite(value)) {
+      return String(value);
+    }
+    return fallback;
+  }
+
+  function createElement(tagName, className, content) {
+    const node = document.createElement(tagName);
+    if (className) {
+      node.className = className;
+    }
+    if (content !== undefined) {
+      node.textContent = content;
+    }
+    return node;
+  }
+
+  function setConnection(kind, label) {
+    elements.connection.className = `connection connection--${kind}`;
+    elements.connectionLabel.textContent = label;
+  }
+
+  function setNotice(message, tone) {
+    elements.notice.textContent = message;
+    if (tone) {
+      elements.notice.dataset.tone = tone;
+    } else {
+      elements.notice.removeAttribute("data-tone");
+    }
+  }
+
+  function normalizeStatus(status) {
+    if (typeof status === "string") {
+      return { kind: status, exitCode: null };
+    }
+    if (status && typeof status === "object") {
+      const exitCode = Number.isInteger(status.exit_code) ? status.exit_code : null;
+      return { kind: text(status.kind, "unknown"), exitCode };
+    }
+    return { kind: "unknown", exitCode: null };
+  }
+
+  function statusLabel(status) {
+    const label = status.kind.replaceAll("_", " ").toUpperCase();
+    return status.exitCode === null ? label : `${label} · EXIT ${status.exitCode}`;
+  }
+
+  function isRunActive(state) {
+    if (!state) {
+      return false;
+    }
+    const status = normalizeStatus(state.status);
+    return ACTIVE_STATUSES.has(status.kind.toLowerCase()) && !TERMINAL_STATUSES.has(status.kind.toLowerCase());
+  }
+
+  function formatCommand(command, args) {
+    const exact = [];
+    if (typeof command === "string") {
+      exact.push(command);
+    }
+    if (Array.isArray(args)) {
+      for (const argument of args) {
+        exact.push(typeof argument === "string" ? argument : String(argument));
+      }
+    }
+    return exact.length > 0 ? JSON.stringify(exact) : "Unavailable";
+  }
+
+  function formatElapsed(startedAt) {
+    if (typeof startedAt !== "string") {
+      return "—";
+    }
+    const start = Date.parse(startedAt);
+    if (!Number.isFinite(start)) {
+      return "—";
+    }
+    const elapsedSeconds = Math.max(0, Math.floor((Date.now() - start) / 1000));
+    const hours = Math.floor(elapsedSeconds / 3600);
+    const minutes = Math.floor((elapsedSeconds % 3600) / 60);
+    const seconds = elapsedSeconds % 60;
+    if (hours > 0) {
+      return `${hours}h ${String(minutes).padStart(2, "0")}m ${String(seconds).padStart(2, "0")}s`;
+    }
+    return `${minutes}m ${String(seconds).padStart(2, "0")}s`;
+  }
+
+  function renderRun(state) {
+    const status = normalizeStatus(state.status);
+    const statusKind = status.kind.toLowerCase();
+    elements.runStatus.textContent = statusLabel(status);
+    elements.runStatus.dataset.kind = statusKind;
+    elements.runCommand.textContent = formatCommand(state.command, state.args);
+    elements.runPid.textContent = text(state.pid, "—");
+    elements.runElapsed.textContent = formatElapsed(state.started_at);
+    elements.runCwd.textContent = text(state.cwd);
+    elements.runId.textContent = text(state.run_id);
+  }
+
+  const manifestOrder = [
+    ["process_lifecycle", "Process lifecycle"],
+    ["process_group_cleanup", "Process-group cleanup"],
+    ["git", "Git mediation"],
+    ["audit", "Audit"],
+  ];
+
+  function renderManifest(manifest) {
+    const fragmentNode = document.createDocumentFragment();
+    const source = manifest && typeof manifest === "object" ? manifest : {};
+
+    for (const [key, label] of manifestOrder) {
+      const capability = source[key] && typeof source[key] === "object" ? source[key] : {};
+      const rawLevel = text(capability.level, "unknown");
+      const normalizedLevel = rawLevel.toLowerCase();
+      const styleLevel = ["observe", "cooperative", "enforced"].includes(normalizedLevel)
+        ? normalizedLevel
+        : "unknown";
+      const item = createElement("article", `manifest-item manifest-item--${styleLevel}`);
+      const name = createElement("h3", "manifest-item__name", label);
+      const level = createElement("p", "manifest-item__level", rawLevel.toUpperCase());
+      const mechanism = createElement("p", "manifest-item__mechanism", text(capability.mechanism));
+      const scope = createElement("p", "manifest-item__scope", text(capability.scope));
+      item.append(name, level, mechanism, scope);
+      fragmentNode.append(item);
+    }
+
+    elements.manifest.replaceChildren(fragmentNode);
+  }
+
+  function formatTimestamp(value) {
+    if (typeof value !== "string") {
+      return "—";
+    }
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) {
+      return value;
+    }
+    return new Intl.DateTimeFormat(undefined, {
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hour12: false,
+    }).format(date);
+  }
+
+  function renderActivity(activity) {
+    const rows = Array.isArray(activity) ? activity.slice(-MAX_ACTIVITY_ROWS) : [];
+    const fragmentNode = document.createDocumentFragment();
+
+    if (rows.length === 0) {
+      fragmentNode.append(createElement("li", "empty-state", "No activity received."));
+    } else {
+      for (const rowValue of rows) {
+        const row = rowValue && typeof rowValue === "object" ? rowValue : {};
+        const item = createElement("li", "activity-row");
+        const time = createElement("time", "activity-row__time", formatTimestamp(row.ts));
+        if (typeof row.ts === "string") {
+          time.dateTime = row.ts;
+        }
+        const type = createElement("span", "activity-row__type", text(row.type, "unknown"));
+        const sequence = row.seq === undefined ? "" : `#${text(row.seq, "?")}`;
+        time.prepend(createElement("span", "activity-row__sequence", sequence ? `${sequence} · ` : ""));
+        const summary = createElement("span", "activity-row__summary", text(row.summary, "—"));
+        const outcomeText = text(row.outcome, "—");
+        const outcome = createElement("span", "activity-row__outcome", outcomeText);
+        outcome.dataset.outcome = outcomeText.toLowerCase();
+        item.append(time, type, summary, outcome);
+        fragmentNode.append(item);
+      }
+    }
+
+    elements.activity.replaceChildren(fragmentNode);
+    const boundedNote = Array.isArray(activity) && activity.length > MAX_ACTIVITY_ROWS ? " · latest 100" : "";
+    elements.activityCount.textContent = `${rows.length} ${rows.length === 1 ? "event" : "events"}${boundedNote}`;
+  }
+
+  function setApprovalControlsEnabled(enabled) {
+    elements.approveButton.disabled = !enabled;
+    elements.denyButton.disabled = !enabled;
+  }
+
+  function renderApproval(pendingApproval) {
+    const pending = pendingApproval && typeof pendingApproval === "object" ? pendingApproval : null;
+    displayedApprovalId = pending && typeof pending.approval_id === "string" ? pending.approval_id : null;
+
+    if (submittedApprovalId && submittedApprovalId !== displayedApprovalId) {
+      submittedApprovalId = null;
+    }
+
+    if (!pending || !displayedApprovalId) {
+      elements.approvalEmpty.hidden = false;
+      elements.approvalRequest.hidden = true;
+      elements.approvalState.textContent = "None pending";
+      setApprovalControlsEnabled(false);
+      return;
+    }
+
+    elements.approvalEmpty.hidden = true;
+    elements.approvalRequest.hidden = false;
+    elements.approvalState.textContent = submittedApprovalId === displayedApprovalId ? "Decision submitted" : "Pending";
+    elements.approvalArgv.textContent = Array.isArray(pending.argv) ? JSON.stringify(pending.argv) : "Unavailable";
+    elements.approvalCwd.textContent = text(pending.cwd);
+    elements.approvalRule.textContent = text(pending.rule_id);
+    elements.approvalReason.textContent = text(pending.reason, "No reason supplied");
+    elements.approvalId.textContent = displayedApprovalId;
+
+    const controlsCurrent = bearerToken && controlsTrusted && !requestInFlight && submittedApprovalId !== displayedApprovalId;
+    setApprovalControlsEnabled(Boolean(controlsCurrent));
+  }
+
+  function renderState(state) {
+    if (latestState && latestState.run_id !== state.run_id) {
+      submittedApprovalId = null;
+      submittedKillRunId = null;
+    }
+    latestState = state;
+    renderRun(state);
+    renderManifest(state.enforcement_manifest);
+    renderActivity(state.activity);
+    renderApproval(state.pending_approval);
+
+    const active = isRunActive(state);
+    if (!controlsTrusted || !active || submittedKillRunId === state.run_id || requestInFlight || !bearerToken) {
+      elements.killButton.disabled = true;
+    } else {
+      elements.killButton.disabled = false;
+    }
+  }
+
+  function authenticatedHeaders() {
+    return {
+      Accept: "application/json",
+      Authorization: `Bearer ${bearerToken}`,
+      "Content-Type": "application/json",
+    };
+  }
+
+  async function fetchWithTimeout(resource, options) {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+    try {
+      return await fetch(resource, { ...options, signal: controller.signal, cache: "no-store" });
+    } finally {
+      window.clearTimeout(timer);
+    }
+  }
+
+  function describeHttpStatus(status, action) {
+    if (status === 202) {
+      return { message: `${action} accepted; waiting for authoritative state.`, tone: "success", connection: "live" };
+    }
+    if (status === 409) {
+      return { message: `${action} conflicted with newer state. Controls are stale; refreshing.`, tone: "warning", connection: "live" };
+    }
+    if (status === 410) {
+      return { message: `${action} is closed or the run has ended. Controls are stale; refreshing.`, tone: "warning", connection: "live" };
+    }
+    if (status === 401 || status === 403) {
+      return { message: "Authorization failed. Open a newly issued console URL.", tone: "error", connection: "auth" };
+    }
+    return { message: `${action} failed with HTTP ${status}; refreshing state.`, tone: "error", connection: "offline" };
+  }
+
+  function applyHttpNotice(status, action, sticky = false) {
+    const description = describeHttpStatus(status, action);
+    mutationNoticeSticky = sticky;
+    setNotice(description.message, description.tone);
+    setConnection(description.connection, description.connection === "auth" ? "Auth failed" : description.connection === "offline" ? "Server error" : "Live");
+  }
+
+  async function refreshState(silent) {
+    if (!bearerToken) {
+      stopped = true;
+      setConnection("auth", "Token required");
+      setNotice("Missing #token= access fragment. No API request was sent.", "error");
+      setApprovalControlsEnabled(false);
+      elements.killButton.disabled = true;
+      return;
+    }
+    if (requestInFlight) {
+      return;
+    }
+
+    requestInFlight = true;
+    controlsTrusted = false;
+    setApprovalControlsEnabled(false);
+    elements.killButton.disabled = true;
+    try {
+      const response = await fetchWithTimeout("/api/v1/state", {
+        method: "GET",
+        headers: authenticatedHeaders(),
+      });
+      if (!response.ok) {
+        applyHttpNotice(response.status, "State request");
+        return;
+      }
+      const state = await response.json();
+      if (!state || typeof state !== "object") {
+        throw new TypeError("State response was not a JSON object");
+      }
+      controlsTrusted = true;
+      renderState(state);
+      setConnection("live", "Live");
+      if (!silent) {
+        mutationNoticeSticky = false;
+        setNotice("Authoritative state refreshed.", "success");
+      } else if (mutationNoticeSticky) {
+        mutationNoticeSticky = false;
+      } else if (!submittedApprovalId && !submittedKillRunId) {
+        setNotice("Live state synchronized.");
+      }
+    } catch (error) {
+      setConnection("offline", "Offline");
+      setNotice(error instanceof DOMException && error.name === "AbortError"
+        ? "State request timed out. Controls are disabled until contact resumes."
+        : "Console is offline. Controls are disabled until contact resumes.", "error");
+    } finally {
+      requestInFlight = false;
+      if (latestState && controlsTrusted) {
+        renderApproval(latestState.pending_approval);
+        const active = isRunActive(latestState);
+        elements.killButton.disabled = !active || submittedKillRunId === latestState.run_id || !bearerToken;
+      }
+    }
+  }
+
+  function approvalEndpoint(approvalId, decision) {
+    if (!APPROVAL_ID_PATTERN.test(approvalId)) {
+      throw new TypeError("Approval ID is not safe for an API path");
+    }
+    if (decision !== "approve" && decision !== "deny") {
+      throw new TypeError("Unsupported approval decision");
+    }
+    return `/api/v1/approvals/${encodeURIComponent(approvalId)}/${decision}`;
+  }
+
+  async function submitApproval(decision) {
+    const approvalId = displayedApprovalId;
+    if (!bearerToken || !approvalId || requestInFlight || submittedApprovalId === approvalId) {
+      setNotice("Approval control is stale or unavailable; refreshing state.", "warning");
+      await refreshState(true);
+      return;
+    }
+
+    requestInFlight = true;
+    controlsTrusted = false;
+    submittedApprovalId = approvalId;
+    setApprovalControlsEnabled(false);
+    elements.killButton.disabled = true;
+    const actionLabel = decision === "approve" ? "Approve once" : "Deny";
+    try {
+      const response = await fetchWithTimeout(approvalEndpoint(approvalId, decision), {
+        method: "POST",
+        headers: authenticatedHeaders(),
+        body: "{}",
+      });
+      applyHttpNotice(response.status, actionLabel, true);
+      if (![202, 409, 410].includes(response.status)) {
+        submittedApprovalId = null;
+      }
+    } catch (_error) {
+      submittedApprovalId = null;
+      setConnection("offline", "Offline");
+      setNotice(`${actionLabel} was not confirmed. No authority is assumed; refreshing.`, "error");
+      mutationNoticeSticky = true;
+    } finally {
+      requestInFlight = false;
+      await refreshState(true);
+    }
+  }
+
+  async function submitKill() {
+    const runId = latestState && typeof latestState.run_id === "string" ? latestState.run_id : null;
+    if (!bearerToken || !runId || requestInFlight || !isRunActive(latestState) || submittedKillRunId === runId) {
+      setNotice("Kill control is stale or unavailable; refreshing state.", "warning");
+      await refreshState(true);
+      return;
+    }
+
+    requestInFlight = true;
+    controlsTrusted = false;
+    submittedKillRunId = runId;
+    elements.killButton.disabled = true;
+    setApprovalControlsEnabled(false);
+    try {
+      const response = await fetchWithTimeout("/api/v1/run/kill", {
+        method: "POST",
+        headers: authenticatedHeaders(),
+        body: "{}",
+      });
+      applyHttpNotice(response.status, "Kill run", true);
+      if (![202, 409, 410].includes(response.status)) {
+        submittedKillRunId = null;
+      }
+    } catch (_error) {
+      submittedKillRunId = null;
+      setConnection("offline", "Offline");
+      setNotice("Kill was not confirmed. No state transition is assumed; refreshing.", "error");
+      mutationNoticeSticky = true;
+    } finally {
+      requestInFlight = false;
+      await refreshState(true);
+    }
+  }
+
+  elements.approveButton.addEventListener("click", () => {
+    void submitApproval("approve");
+  });
+  elements.denyButton.addEventListener("click", () => {
+    void submitApproval("deny");
+  });
+  elements.killButton.addEventListener("click", () => {
+    void submitKill();
+  });
+
+  async function poll() {
+    await refreshState(true);
+    if (!stopped) {
+      window.setTimeout(poll, POLL_INTERVAL_MS);
+    }
+  }
+
+  void poll();
+})();
