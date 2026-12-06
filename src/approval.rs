@@ -1,6 +1,7 @@
 use crate::control::RunControl;
 use crate::events::{Event, EventSink, OperatorSource, RunKillSource};
-use crate::policy::Action;
+use crate::policy::{Action, ActionTarget};
+use crate::secrets::SecretVault;
 use std::collections::{HashMap, VecDeque};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
@@ -32,7 +33,8 @@ impl Default for ApprovalConfig {
 pub struct ApprovalRequest {
     approval_id: String,
     action: Action,
-    real_git: PathBuf,
+    target: ActionTarget,
+    display_target: Option<ActionTarget>,
     rule_id: String,
     reason: String,
     requested_at: String,
@@ -47,8 +49,34 @@ impl ApprovalRequest {
     pub fn action(&self) -> &Action {
         &self.action
     }
+    pub fn target(&self) -> &ActionTarget {
+        &self.target
+    }
     pub fn real_git(&self) -> &Path {
-        &self.real_git
+        match &self.target {
+            ActionTarget::Cli { executable, .. } => executable,
+            ActionTarget::McpToolCall { .. } => Path::new(""),
+        }
+    }
+    fn event_details(&self) -> (Vec<String>, String, PathBuf, Option<ActionTarget>) {
+        match &self.target {
+            ActionTarget::Cli {
+                executable,
+                argv,
+                cwd,
+            } => (
+                argv.clone(),
+                cwd.to_string_lossy().into_owned(),
+                executable.clone(),
+                None,
+            ),
+            ActionTarget::McpToolCall { .. } => (
+                Vec::new(),
+                String::new(),
+                PathBuf::new(),
+                self.display_target.clone(),
+            ),
+        }
     }
     pub fn rule_id(&self) -> &str {
         &self.rule_id
@@ -116,6 +144,7 @@ pub enum ResolveError {
 }
 
 pub trait ApprovalPrompt: Send + 'static {
+    fn set_vault(&mut self, _vault: Option<Arc<SecretVault>>) {}
     fn begin(&mut self, request: &ApprovalRequest) -> std::io::Result<bool>;
     fn read_decision(&mut self, wait: Duration) -> std::io::Result<Option<OperatorDecision>>;
     fn end(&mut self, resume_child: bool) -> std::io::Result<()>;
@@ -384,6 +413,33 @@ impl ApprovalClient {
         rule_id: String,
         reason: String,
     ) -> std::io::Result<ApprovalHandle> {
+        let target = ActionTarget::Cli {
+            executable: real_git,
+            argv: action.argv.clone(),
+            cwd: action.cwd.clone(),
+        };
+        self.submit_inner(action, target, rule_id, reason, None)
+    }
+
+    pub fn submit_action(
+        &self,
+        action: Action,
+        target: ActionTarget,
+        rule_id: String,
+        reason: String,
+        display_target: ActionTarget,
+    ) -> std::io::Result<ApprovalHandle> {
+        self.submit_inner(action, target, rule_id, reason, Some(display_target))
+    }
+
+    fn submit_inner(
+        &self,
+        action: Action,
+        target: ActionTarget,
+        rule_id: String,
+        reason: String,
+        display_target: Option<ActionTarget>,
+    ) -> std::io::Result<ApprovalHandle> {
         let requested = chrono::Utc::now();
         let expires = requested
             .checked_add_signed(
@@ -394,7 +450,8 @@ impl ApprovalClient {
         let request = Arc::new(ApprovalRequest {
             approval_id: format!("approval_{}", uuid::Uuid::new_v4()),
             action,
-            real_git,
+            target,
+            display_target,
             rule_id,
             reason,
             requested_at: requested.to_rfc3339(),
@@ -427,13 +484,15 @@ impl ApprovalClient {
                     "approval ID collision",
                 ));
             }
+            let (argv, cwd, executable, target) = entry.request.event_details();
             self.inner.audit.emit(Event::ApprovalRequired {
                 approval_id: entry.request.approval_id.clone(),
                 tool: entry.request.action.tool.clone(),
                 operation: entry.request.action.operation.clone(),
-                argv: entry.request.action.argv.clone(),
-                cwd: entry.request.action.cwd.to_string_lossy().into_owned(),
-                executable: entry.request.real_git.clone(),
+                argv,
+                cwd,
+                executable,
+                target,
                 rule_id: entry.request.rule_id.clone(),
                 reason: entry.request.reason.clone(),
                 requested_at: entry.request.requested_at.clone(),
@@ -678,14 +737,16 @@ fn approval_worker(inner: Arc<ApprovalInner>, prompt: &mut dyn ApprovalPrompt) {
             }
         };
 
+        let (argv, cwd, _, target) = entry.request.event_details();
         if inner
             .audit
             .emit(Event::ApprovalActivated {
                 approval_id: entry.request.approval_id.clone(),
                 tool: entry.request.action.tool.clone(),
                 operation: entry.request.action.operation.clone(),
-                argv: entry.request.action.argv.clone(),
-                cwd: entry.request.action.cwd.to_string_lossy().into_owned(),
+                argv,
+                cwd,
+                target,
                 rule_id: entry.request.rule_id.clone(),
                 reason: entry.request.reason.clone(),
                 requested_at: entry.request.requested_at.clone(),
@@ -958,6 +1019,7 @@ pub struct TtyApprovalPrompt {
     child_pgid: libc::pid_t,
     response: Vec<u8>,
     active: bool,
+    vault: Option<Arc<SecretVault>>,
 }
 
 impl TtyApprovalPrompt {
@@ -987,21 +1049,59 @@ impl TtyApprovalPrompt {
             child_pgid,
             response: Vec::with_capacity(16),
             active: false,
+            vault: None,
         }
     }
 
     fn write_prompt(&mut self, request: &ApprovalRequest) -> std::io::Result<()> {
         let tty = self.tty.as_mut().expect("terminal availability checked");
+        let redact = |text: &str| match &self.vault {
+            Some(vault) => vault.redact(text),
+            None => text.to_owned(),
+        };
         writeln!(tty, "\nLEGIRONS APPROVAL")?;
-        writeln!(tty, "  {}", request.action.argv.join(" "))?;
-        writeln!(tty, "  cwd:  {}", request.action.cwd.display())?;
-        writeln!(tty, "  rule: {}", request.rule_id)?;
+        match request.display_target.as_ref().unwrap_or(&request.target) {
+            ActionTarget::Cli { argv, cwd, .. } => {
+                writeln!(tty, "  {}", redact(&argv.join(" ")))?;
+                writeln!(tty, "  cwd:  {}", redact(&cwd.to_string_lossy()))?;
+            }
+            ActionTarget::McpToolCall {
+                server,
+                tool_name,
+                canonical_args,
+                args_sha256,
+            } if request.display_target.is_some() => {
+                let safe_args = redact(canonical_args);
+                let preview: String = safe_args.chars().take(512).collect();
+                writeln!(tty, "  mcp:{}::{}", redact(server), redact(tool_name))?;
+                writeln!(
+                    tty,
+                    "  args: {preview}{}",
+                    if safe_args.chars().count() > 512 {
+                        "…"
+                    } else {
+                        ""
+                    }
+                )?;
+                writeln!(
+                    tty,
+                    "  sha256: {}",
+                    redact(args_sha256.get(..12).unwrap_or(args_sha256))
+                )?;
+            }
+            ActionTarget::McpToolCall { .. } => {}
+        }
+        writeln!(tty, "  rule: {}", redact(&request.rule_id))?;
         writeln!(tty, "  [a] approve once  [d] deny  [k] kill run")?;
         tty.flush()
     }
 }
 
 impl ApprovalPrompt for TtyApprovalPrompt {
+    fn set_vault(&mut self, vault: Option<Arc<SecretVault>>) {
+        self.vault = vault;
+    }
+
     fn begin(&mut self, request: &ApprovalRequest) -> std::io::Result<bool> {
         signal_group(self.child_pgid, libc::SIGSTOP)?;
         self.active = true;
@@ -1157,5 +1257,69 @@ fn set_foreground(fd: libc::c_int, pgid: libc::pid_t) -> std::io::Result<()> {
             return Err(std::io::Error::from_raw_os_error(restore));
         }
         result
+    }
+}
+
+#[cfg(test)]
+mod prompt_redaction_tests {
+    use super::*;
+    use std::io::Read;
+
+    #[test]
+    fn git_prompt_redacts_vault_secrets_without_changing_authorized_action() {
+        let file = tempfile::tempfile().unwrap();
+        let mut output = file.try_clone().unwrap();
+        let raw = ActionTarget::Cli {
+            executable: "/usr/bin/git".into(),
+            argv: vec!["git".into(), "push".into(), "secret-value".into()],
+            cwd: "/tmp/secret-value".into(),
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("secret");
+        std::fs::write(&path, "secret-value").unwrap();
+        let vault = Arc::new(
+            SecretVault::load(&HashMap::from([(
+                "token".into(),
+                crate::policy::SecretSpec {
+                    source: "file".into(),
+                    var: None,
+                    path: Some(path),
+                    scrub_from_child: true,
+                },
+            )]))
+            .unwrap(),
+        );
+        let request = ApprovalRequest {
+            approval_id: "approval".into(),
+            action: Action {
+                tool: "git".into(),
+                operation: "push".into(),
+                argv: vec!["git".into(), "push".into(), "secret-value".into()],
+                cwd: "/tmp/secret-value".into(),
+            },
+            target: raw.clone(),
+            display_target: None,
+            rule_id: "git.push".into(),
+            reason: String::new(),
+            requested_at: String::new(),
+            expires_at: String::new(),
+            deadline: Instant::now(),
+        };
+        let mut prompt = TtyApprovalPrompt {
+            tty: Some(file),
+            supervisor_pgid: 0,
+            child_pgid: 0,
+            response: Vec::new(),
+            active: false,
+            vault: Some(vault),
+        };
+        prompt.write_prompt(&request).unwrap();
+        use std::io::Seek;
+        output.rewind().unwrap();
+        let mut text = String::new();
+        output.read_to_string(&mut text).unwrap();
+        assert!(!text.contains("secret-value"));
+        assert!(text.contains("[REDACTED_SECRET]"));
+        assert_eq!(request.target(), &raw);
     }
 }

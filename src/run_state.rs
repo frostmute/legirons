@@ -1,4 +1,5 @@
 use crate::events::{EnforcementManifest, Event, EventRecord, RunMetadata};
+use crate::policy::ActionTarget;
 use serde::Serialize;
 use std::collections::VecDeque;
 
@@ -24,6 +25,8 @@ pub struct PendingApprovalView {
     pub operation: String,
     pub argv: Vec<String>,
     pub cwd: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target: Option<ActionTarget>,
     pub rule_id: String,
     pub reason: String,
     pub requested_at: String,
@@ -92,6 +95,7 @@ impl RunState {
                 operation,
                 argv,
                 cwd,
+                target,
                 rule_id,
                 reason,
                 requested_at,
@@ -103,6 +107,7 @@ impl RunState {
                     operation: operation.clone(),
                     argv: argv.clone(),
                     cwd: cwd.clone(),
+                    target: target.clone(),
                     rule_id: rule_id.clone(),
                     reason: reason.clone(),
                     requested_at: requested_at.clone(),
@@ -163,12 +168,16 @@ fn activity_fields(event: &Event) -> (&'static str, String, Option<&'static str>
         Event::ToolDeny {
             tool, operation, ..
         } => ("tool.deny", format!("{tool} {operation}"), Some("deny")),
-        Event::ApprovalRequired { argv, .. } => {
-            ("approval.required", argv.join(" "), Some("queued"))
-        }
-        Event::ApprovalActivated { argv, .. } => {
-            ("approval.activated", argv.join(" "), Some("approval"))
-        }
+        Event::ApprovalRequired { argv, target, .. } => (
+            "approval.required",
+            approval_summary(argv, target.as_ref()),
+            Some("queued"),
+        ),
+        Event::ApprovalActivated { argv, target, .. } => (
+            "approval.activated",
+            approval_summary(argv, target.as_ref()),
+            Some("approval"),
+        ),
         Event::ApprovalApproved { approval_id, .. } => {
             ("approval.approved", approval_id.clone(), Some("approved"))
         }
@@ -203,6 +212,17 @@ fn activity_fields(event: &Event) -> (&'static str, String, Option<&'static str>
             format!("process group {process_group}: {signal} {result}"),
             None,
         ),
+    }
+}
+
+fn approval_summary(argv: &[String], target: Option<&ActionTarget>) -> String {
+    match target {
+        Some(ActionTarget::McpToolCall {
+            server, tool_name, ..
+        }) => {
+            format!("mcp:{server}::{tool_name}")
+        }
+        _ => argv.join(" "),
     }
 }
 

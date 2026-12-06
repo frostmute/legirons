@@ -118,6 +118,7 @@ pub struct IpcServer {
     approval: ApprovalClient,
     owned_approval: Option<ApprovalCoordinator>,
     real_git: PathBuf,
+    policy: Arc<PolicyEngine>,
     expected_uid: libc::uid_t,
 }
 
@@ -187,6 +188,7 @@ impl IpcServer {
             approval,
             owned_approval: None,
             real_git,
+            policy: Arc::new(PolicyEngine::new()),
             expected_uid: unsafe { libc::geteuid() },
         })
     }
@@ -205,6 +207,7 @@ impl IpcServer {
         let events = Arc::clone(&self.events);
         let approval = self.approval.clone();
         let real_git = self.real_git.clone();
+        let policy = Arc::clone(&self.policy);
         let expected_uid = self.expected_uid;
         match thread::Builder::new()
             .name("legirons-ipc".to_owned())
@@ -226,6 +229,7 @@ impl IpcServer {
                             let events = Arc::clone(&events);
                             let approval = approval.clone();
                             let real_git = real_git.clone();
+                            let policy = Arc::clone(&policy);
                             let handle = thread::spawn(move || {
                                 handle_connection(
                                     stream,
@@ -234,6 +238,7 @@ impl IpcServer {
                                     events,
                                     approval,
                                     real_git,
+                                    policy,
                                 )
                             });
                             handlers
@@ -258,6 +263,14 @@ impl IpcServer {
                 Err(error)
             }
         }
+    }
+
+    pub fn set_policy(&mut self, policy: Arc<PolicyEngine>) {
+        self.policy = policy;
+    }
+
+    pub fn authorization_gate(&self) -> AuthorizationGate {
+        self.authorization.clone()
     }
 
     pub fn cancel_pending(&self, reason: CancelReason) {
@@ -340,6 +353,7 @@ fn handle_connection(
     events: Arc<dyn EventSink>,
     approval: ApprovalClient,
     real_git: PathBuf,
+    policy: Arc<PolicyEngine>,
 ) {
     if stream.set_read_timeout(Some(IO_TIMEOUT)).is_err()
         || stream.set_write_timeout(Some(IO_TIMEOUT)).is_err()
@@ -401,7 +415,6 @@ fn handle_connection(
         );
         return;
     }
-    let policy = PolicyEngine::new();
     let decision = policy.evaluate(&action);
     let response = match &decision {
         Decision::Allow | Decision::AllowAndLog => {

@@ -32,7 +32,9 @@
     approvalEmpty: document.getElementById("approval-empty"),
     approvalRequest: document.getElementById("approval-request"),
     approvalArgv: document.getElementById("approval-argv"),
+    approvalArgvLabel: document.getElementById("approval-argv-label"),
     approvalCwd: document.getElementById("approval-cwd"),
+    approvalCwdLabel: document.getElementById("approval-cwd-label"),
     approvalRule: document.getElementById("approval-rule"),
     approvalReason: document.getElementById("approval-reason"),
     approvalId: document.getElementById("approval-id"),
@@ -254,8 +256,18 @@
     elements.approvalEmpty.hidden = true;
     elements.approvalRequest.hidden = false;
     elements.approvalState.textContent = submittedApprovalId === displayedApprovalId ? "Decision submitted" : "Pending";
-    elements.approvalArgv.textContent = Array.isArray(pending.argv) ? JSON.stringify(pending.argv) : "Unavailable";
-    elements.approvalCwd.textContent = text(pending.cwd);
+    const target = pending.target;
+    if (target && target.type === "mcp_tool_call") {
+      elements.approvalArgvLabel.textContent = "MCP tool and redacted arguments";
+      elements.approvalCwdLabel.textContent = "Argument digest";
+      elements.approvalArgv.textContent = `mcp:${text(target.server)}::${text(target.tool_name)}\n${text(target.canonical_args, "{}")}`;
+      elements.approvalCwd.textContent = `SHA-256: ${text(target.args_sha256)}`;
+    } else {
+      elements.approvalArgvLabel.textContent = "Exact argv";
+      elements.approvalCwdLabel.textContent = "Working directory";
+      elements.approvalArgv.textContent = Array.isArray(pending.argv) ? JSON.stringify(pending.argv) : "Unavailable";
+      elements.approvalCwd.textContent = text(pending.cwd);
+    }
     elements.approvalRule.textContent = text(pending.rule_id);
     elements.approvalReason.textContent = text(pending.reason, "No reason supplied");
     elements.approvalId.textContent = displayedApprovalId;

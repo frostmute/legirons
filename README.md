@@ -1,6 +1,12 @@
 # Legirons
 
-Legirons is an unprivileged Unix supervisor. It enforces the lifecycle of the root child and members that remain in its original process group, observes its own audit events, and **cooperatively intercepts** Git commands that resolve through a managed child `PATH`. It is not a same-UID sandbox.
+Legirons is an unprivileged Unix supervisor. It enforces the lifecycle of the root child and members that remain in its original process group, observes its own audit events, and **cooperatively intercepts** Git commands resolved through a managed child `PATH` and MCP traffic routed through its optional proxy. It is not a same-UID sandbox.
+
+**MCP deployment limits**
+
+- **Embedded supervisors:** For hostname-based MCP upstreams, call `Supervisor::set_resolver_executable` with a compatible `ma` executable before starting the run. If none is configured, startup fails before launching the child with `MCP server <name> requires a configured resolver executable`. Numeric upstream addresses do not require a helper. A nonempty but unusable helper path can instead fail when a request is made.
+- **Platform verification:** The MCP transport and its cancellation behavior have been tested on Linux, not macOS or BSD.
+- **Security boundary:** Legirons is not a same-UID sandbox. Literal secret redaction does not reliably protect encoded, transformed, partial, short, or unknown secrets.
 
 ## Usage
 
@@ -15,7 +21,7 @@ Shell flags do not require a separator:
 ./target/release/ma run sh -c 'git status; git diff; git push origin main'
 ```
 
-Managed Git policy allows `status`, `diff`, `log`, `show`, `branch`, and `rev-parse`; allows and logs local operations such as `add`, `commit`, `checkout`, `switch`, and `restore`; and allows and logs unknown subcommands. Syntactically explicit `push` requires one human approval when it reaches the wrapper:
+Without a policy file, managed Git policy allows `status`, `diff`, `log`, `show`, `branch`, and `rev-parse`; allows and logs local operations such as `add`, `commit`, `checkout`, `switch`, and `restore`; and allows and logs unknown subcommands. Syntactically explicit `push` requires one human approval when it reaches the wrapper:
 
 ```text
 LEGIRONS APPROVAL
@@ -25,7 +31,29 @@ LEGIRONS APPROVAL
   [a] approve once  [d] deny  [k] kill run
 ```
 
-The decision is valid for that exact executable, UTF-8 argv, and cwd once only. A decision must be entered **after the prompt appears** as a fresh, Enter-terminated line whose ASCII-whitespace-trimmed content is exactly one letter: `a`, `d`, or `k` (case-insensitive). `a` permits that invocation, `d` denies it, and `k` denies it and terminates the supervised run through the existing bounded process-group cleanup. Text containing a decision letter is not a decision. The request expires after five minutes, including time waiting behind earlier requests. Common global Git options are normalized before classification; configured aliases remain unknown operations and therefore allow-and-log. There are no remembered decisions, policy-editing controls, daemon, or persistent service.
+The Git decision is valid for that exact executable, UTF-8 argv, and cwd once only. A decision must be entered **after the prompt appears** as a fresh, Enter-terminated line whose ASCII-whitespace-trimmed content is exactly one letter: `a`, `d`, or `k` (case-insensitive). `a` permits that invocation, `d` denies it, and `k` denies it and terminates the supervised run through the existing bounded process-group cleanup. Text containing a decision letter is not a decision. The request expires after five minutes, including time waiting behind earlier requests. Common global Git options are normalized before classification; configured aliases remain unknown operations and therefore follow the default decision. There are no remembered decisions, policy-editing controls, daemon, or persistent service.
+
+## Policy, MCP, and secrets
+
+Pass a version-1 TOML policy explicitly; it is not loaded automatically:
+
+```bash
+./target/release/ma run --policy ./legirons.example.toml <command> [args...]
+```
+
+See [legirons.example.toml](legirons.example.toml) for Git rules, named environment secrets, and GitHub and Stripe MCP server examples. Set the referenced environment variables before launching, or modify the example to match your setup; every configured secret is loaded before the child starts, including secrets for servers you do not use. Missing, empty, or invalid secrets and invalid policy configuration fail startup.
+
+`[cli.git]` is optional; absent it, the built-in Git policy above applies. Git operation names are normalized to lowercase. MCP tool names are matched exactly within each configured server. Both policy rule sets use exact names, with precedence `deny`, `require_approval`, `allow_and_log`, then `allow`; unmatched names use the configured `default_decision`. Unknown MCP servers are denied. A policy can deliberately change the Git default or require approval for different operations; aliases and other wrapper bypasses are not expanded into their underlying operations.
+
+With any policy file, the child receives `MA_MCP_URL` (the loopback base URL ending in `/mcp`) and `MA_MCP_TOKEN`. Configure an MCP client to use Streamable HTTP at `$MA_MCP_URL/<server-id>` with `Authorization: Bearer $MA_MCP_TOKEN`. The proxy accepts POST, GET, and DELETE; POST permits initialization, selected notifications, ping, tool listing/discovery, and `tools/call`, rejecting other methods. Tool calls are evaluated before forwarding; an approval binds the server, tool, and recursively key-sorted canonical JSON arguments and their SHA-256 hash. The same one-shot terminal/web coordinator handles Git and MCP approvals. Optional `annotate_tools_list` appends policy badges to tool descriptions; it is informational, not a replacement for enforcement.
+
+Upstreams require HTTPS, except literal `http://127.0.0.1` endpoints; redirects and environment-configured HTTP proxies are disabled. The proxy forwards selected MCP session/protocol headers, supports JSON and event-stream responses, and uses the named secret as an upstream bearer token when configured. It is a cooperative route, not a network firewall: clients can bypass it and connect directly.
+
+Secrets support `source = "env"` with `var`, or `source = "file"` with `path`. File loading removes one trailing LF and optional preceding CR. Values must be nonempty ASCII graphic characters. Environment sources default to `scrub_from_child = true`; setting it false retains the variable, and `PATH` cannot be scrubbed because the Git wrapper needs it. Scrubbing does not hide readable secret files, other copies of a value, or same-UID process memory. Do not put secrets in command arguments.
+
+For configured policies, Legirons replaces literal occurrences of loaded secrets of at least eight bytes in its metadata, audit event values, and approval displays. This is not general data-loss prevention: shorter, transformed, encoded, partial, or unknown secrets, JSON object keys, child output, and upstream responses can still disclose sensitive data. Restrict access to run files and review what is sent to tools.
+
+DNS names are resolved in a cancellable helper process; connection attempts use nonblocking sockets with cancellation polling. Closing the authorization gate cancels the helper and active upstream work and prevents new proxy request writes. It cannot retract bytes already delivered: an upstream operation may complete after Kill. Shutdown still depends on normal OS scheduling, process spawn, and kernel behavior; pathological stalls are not covered by a hard deadline.
 
 ## Operator console
 
@@ -53,6 +81,8 @@ Every `metadata.json` contains a structured manifest so events cannot be present
 | Git | `cooperative` | `managed_path_wrapper` | Git resolved through the supplied child `PATH` |
 | Process lifecycle | `enforced` | `direct_child_launch_wait` | Root child |
 | Process-group cleanup | `enforced` | `unix_process_group_signaling` | Members remaining in the original process group |
+| MCP proxy (with policy) | `cooperative` | `loopback_http_proxy` | MCP traffic routed through `MA_MCP_URL` |
+| Credential broker (with configured secrets) | `enforced` | `supervisor_env_scrub_inject` | Configured environment variables marked for scrubbing; no filesystem or same-UID isolation |
 
 Tool events remain factual `tool.request`, `approval.required`, `approval.activated`, `approval.approved`, `approval.denied`, `approval.killed`, `approval.expired`, `approval.cancelled`, `tool.allow`, `tool.deny`, and `run.kill_requested` records. `approval.killed` means an operator explicitly chose Kill and includes `source: "terminal"` or `"web"`; `approval.cancelled` represents other invalidation, including queued requests cancelled by a run Kill. “Blocked” means blocked through the managed wrapper, not impossible to perform another way.
 
@@ -66,13 +96,13 @@ Within the scopes above, Legirons:
 - records `supervisor.descendant_detected` and `supervisor.cleanup` only when original-group descendants remain; `process.exit` is always the final event;
 - evaluates managed Git requests before execution and fails closed when wrapper IPC, authentication, peer validation, policy audit, terminal ownership, approval timeout, cancellation, or response handling fails. An audit failure before authorization denies the action; an audit failure while recording Kill or terminal-failure cancellation cannot resume the stopped group or skip supervisor cleanup.
 - serializes concurrent approvals FIFO; every request has a unique `approval_...` identity and can leave `Pending` exactly once;
-- binds an approval to one immutable canonical executable, argv, and cwd, echoes that binding in the authorization response, and has the wrapper compare it with its captured action before `exec`;
+- binds a Git approval to one immutable canonical executable, argv, and cwd, echoes that binding in the authorization response, and has the wrapper compare it with its captured action before `exec`; MCP approvals bind the server, tool, and canonical arguments;
 - appends and `sync_data`s each complete event while holding one shared writer lock; for an approved action, `approval.approved` is durable before `tool.allow`, and `tool.allow` is durable before authorization returns to the wrapper;
 - invokes only the canonical absolute Git executable resolved before child `PATH` mutation after an intercepted allow;
 - creates the random run leaf and wrapper directory at `0700`, and creates metadata, events, and the control socket at `0600`;
 - creates `metadata.json` and `events.jsonl` exclusively without following the final symlink;
 - retains one shared `O_APPEND` event descriptor across all writer clones, so renaming, unlinking, or replacing `events.jsonl` cannot redirect later writes;
-- gives the child only `LEGIRONS_CONTROL_SOCKET` and `LEGIRONS_RUN_TOKEN` as Legirons-specific environment variables, while keeping the token out of argv, metadata, events, and diagnostics;
+- gives the child `LEGIRONS_CONTROL_SOCKET` and `LEGIRONS_RUN_TOKEN` for wrapper access, and, when a policy is supplied, `MA_MCP_URL` and `MA_MCP_TOKEN` for proxy access;
 - maintains one bounded `RunState` snapshot in memory for the console while retaining JSONL as the forensic record;
 - binds the per-run HTTP server exactly to `127.0.0.1` on an ephemeral port, authenticates APIs with a separate random fragment token, and closes mutations before authorization/process cleanup;
 - resolves terminal and web decisions through one first-winner state transition and records the winning source; and
@@ -94,6 +124,8 @@ Legirons does not guarantee:
 - filesystem, network, syscall, namespace, resource, or credential isolation;
 - protection against root, a kernel exploit, or a compromised host;
 - transparent forwarding of non-UTF-8 Git argv, which fails closed;
+- interception of MCP clients that bypass the loopback proxy or protection of credentials accessible through other paths;
+- complete secret redaction, rollback of an upstream action already delivered before Kill, or a hard shutdown deadline under pathological kernel or process-spawn stalls;
 - terminal approval when no usable controlling terminal exists or terminal ownership cannot be transferred safely; a registered live web resolver may instead keep the request pending and resolve it, while the request fails closed when no resolver is available or after the five-minute deadline;
 - persistent, session-wide, or reusable approval authority;
 - remote console access, TLS, multiple operators, user accounts, sessions, persistent history, or cross-run control;
@@ -144,6 +176,8 @@ src/
 ├── console.rs     ephemeral loopback HTTP server and embedded asset routing
 ├── console/       CSP-compatible HTML, CSS, and JavaScript operator UI
 ├── events.rs      enforcement manifest, live recorder, and retained-fd audit writer
+├── mcp.rs         cooperative loopback MCP proxy
+├── secrets.rs     secret loading, child environment scrubbing, and redaction
 ├── ipc.rs         bounded authenticated Unix IPC and peer UID validation
 ├── policy.rs      deterministic managed Git policy
 ├── wrappers.rs    executable discovery and targeted wrapper cleanup
@@ -172,7 +206,7 @@ HOME="$root/home" ./target/release/ma run sh
 
 Capture the printed fragment URL without placing its token in shell history or process argv. Open it locally, or keep the token in a small Python HTTP client's memory. Verify:
 
-1. `GET /api/v1/state` reports the live command/PID/cwd/status, the exact four-part enforcement manifest, bounded activity, and at most one pending approval.
+1. `GET /api/v1/state` reports the live command/PID/cwd/status, the enforcement manifest, bounded activity, and at most one pending approval.
 2. A managed `git status` executes normally.
 3. Web Deny returns 202, preserves the bare ref, records `approval.denied` with `source: "web"` before `tool.deny`, and a second decision for that ID returns 409.
 4. Web Approve Once returns 202, advances the bare ref to exactly the pending local commit, and records `approval.approved` with `source: "web"` before `tool.allow`.
@@ -184,6 +218,6 @@ After every run, require `control.sock` and `wrappers/` to be absent and the pri
 
 ## Dependencies and future isolation
 
-Runtime dependencies are `clap`, `serde`/`serde_json`, `uuid`, `chrono`, `anyhow`, `dirs`, and `libc`; tests use `tempfile`. The operator console uses an owned bounded `std::net` HTTP implementation: exactly four workers consume an admission queue of 16 connections, and excess connections are closed. Each accepted connection has one absolute two-second request deadline, with reads and writes bounded to 200-millisecond idle intervals; the combined request-line/header buffer is capped at 8 KiB and 32 parsed headers, while POST requires `Content-Length: 2` and the exact body `{}`. Each connection serves one request and responds with `Connection: close`; the nonblocking accept loop polls at 10-millisecond intervals. Shutdown first closes mutations, stops admission, and shuts down every tracked active or queued stream, then joins the accept thread and all four workers before returning; it owns no detached client or parser threads. Milestone 4 adds no daemon, database, remote bind, TLS endpoint, user account system, persistent approval, additional wrapper, policy language, LLM, or sandbox.
+Runtime dependencies are listed in `Cargo.toml`. The operator console uses an owned bounded `std::net` HTTP implementation: exactly four workers consume an admission queue of 16 connections, and excess connections are closed. Each accepted connection has one absolute two-second request deadline, with reads and writes bounded to 200-millisecond idle intervals; the combined request-line/header buffer is capped at 8 KiB and 32 parsed headers, while POST requires `Content-Length: 2` and the exact body `{}`. Each connection serves one request and responds with `Connection: close`; the nonblocking accept loop polls at 10-millisecond intervals. Console shutdown closes mutations and tracked streams, then joins the accept thread and workers. MCP transport cancellation and its limits are described above.
 
 For a future opt-in hardened Linux mode, the current recommendation is a bubblewrap-backed namespace boundary with an explicit filesystem view and no network by default, failing closed when unavailable. Landlock and seccomp may later add defense in depth. Comparable macOS semantics likely require a VM-backed backend or a deliberately narrower contract. These are future options only; see [docs/ISOLATION_OPTIONS.md](docs/ISOLATION_OPTIONS.md).
