@@ -1,1 +1,19 @@
 /target/
+# prowl-agent: derived state
+.prowl/index.db*
+.prowl/cache/
+.prowl/logs/
+.prowl/editor/
+.prowl/setup-applies.json
+.prowl-setup.lock
+# /prowl-agent: derived state
+.gbrain-source
+/AGENTS.md
+/.claude/
+/.omp/
+/.mcp.json
+/.prowl/
+/Cargo.m45.toml
+/docs/CONVERSATION_EXPORT.md
+/docs/Legirons handoff *.md
+/docs/Legirons milestone 3.md
