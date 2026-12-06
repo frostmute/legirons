@@ -3,10 +3,14 @@ use crate::approval::{
 };
 use crate::console::OperatorServer;
 use crate::events::{
-    EnforcementManifest, Event, EventRecorder, EventSink, EventWriter, RunMetadata,
+    EnforcementCapability, EnforcementLevel, EnforcementManifest, Event, EventRecorder, EventSink,
+    EventWriter, RunMetadata,
 };
 use crate::ipc::IpcServer;
+use crate::mcp::{McpProxyContext, McpProxyServer};
+use crate::policy::PolicyEngine;
 use crate::run_state::RunState;
+use crate::secrets::SecretVault;
 use crate::wrappers;
 use anyhow::{anyhow, Context, Result};
 use std::net::{Ipv4Addr, SocketAddrV4};
@@ -31,6 +35,8 @@ pub struct Supervisor {
     console_addr: SocketAddrV4,
     fail_console_start_for_test: bool,
     fail_ipc_start_for_test: bool,
+    policy_path: Option<PathBuf>,
+    resolver_executable: PathBuf,
 }
 
 impl Supervisor {
@@ -43,11 +49,21 @@ impl Supervisor {
             console_addr: SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0),
             fail_console_start_for_test: false,
             fail_ipc_start_for_test: false,
+            policy_path: None,
+            resolver_executable: PathBuf::new(),
         }
     }
 
     pub fn run_state(&self) -> Option<Arc<Mutex<RunState>>> {
         self.run_state.clone()
+    }
+
+    pub fn set_policy_path(&mut self, path: Option<PathBuf>) {
+        self.policy_path = path;
+    }
+
+    pub fn set_resolver_executable(&mut self, executable: PathBuf) {
+        self.resolver_executable = executable;
     }
 
     #[doc(hidden)]
@@ -132,15 +148,57 @@ impl Supervisor {
         H: Fn(CancelReason),
     {
         RECEIVED_SIGNAL.store(0, Ordering::Relaxed);
-        let events = EventWriter::new(self.run_dir.clone(), self.run_id.clone())
-            .context("failed to create private event log")?;
+        let policy = Arc::new(match &self.policy_path {
+            Some(path) => PolicyEngine::from_file(path).context("failed to load policy")?,
+            None => PolicyEngine::new(),
+        });
+        validate_resolver_setup(&policy, &self.resolver_executable)?;
+        if policy.config().is_some_and(|config| {
+            config.secrets.values().any(|spec| {
+                spec.source == "env" && spec.scrub_from_child && spec.var.as_deref() == Some("PATH")
+            })
+        }) {
+            return Err(anyhow!(
+                "PATH cannot be scrubbed as a secret because the git wrapper requires it"
+            ));
+        }
+        let vault = match policy.config() {
+            Some(config) => Some(Arc::new(
+                SecretVault::load(&config.secrets).context("failed to load secrets")?,
+            )),
+            None => None,
+        };
+        let events =
+            EventWriter::new_with_vault(self.run_dir.clone(), self.run_id.clone(), vault.clone())
+                .context("failed to create private event log")?;
+        let mut enforcement = EnforcementManifest::default();
+        if let Some(config) = policy.config() {
+            enforcement.audit.scope =
+                "events emitted by Legirons; loaded secret values of at least 8 bytes are redacted";
+            enforcement.mcp_http_proxy = Some(EnforcementCapability {
+                level: EnforcementLevel::Cooperative,
+                mechanism: "loopback_http_proxy",
+                scope: "MCP traffic routed through MA_MCP_URL",
+            });
+            if !config.secrets.is_empty() {
+                enforcement.credential_broker = Some(EnforcementCapability {
+                    level: EnforcementLevel::Enforced,
+                    mechanism: "supervisor_env_scrub_inject",
+                    scope: "configured environment variables marked for scrubbing; no filesystem or same-UID process isolation",
+                });
+            }
+        }
+        let redact = |value: &str| match &vault {
+            Some(vault) => vault.redact(value),
+            None => value.to_owned(),
+        };
         let metadata = RunMetadata {
             run_id: self.run_id.clone(),
-            command: command.to_owned(),
-            args: args.to_vec(),
-            cwd: cwd.to_owned(),
+            command: redact(command),
+            args: args.iter().map(|arg| redact(arg)).collect(),
+            cwd: redact(cwd),
             start_ts: chrono::Utc::now().to_rfc3339(),
-            enforcement: EnforcementManifest::default(),
+            enforcement,
         };
         events
             .write_metadata(&metadata)
@@ -172,6 +230,22 @@ impl Supervisor {
             real_git,
         )
         .context("failed to bind run control socket")?;
+        ipc.set_policy(Arc::clone(&policy));
+        let mut mcp = match &vault {
+            Some(vault) => Some(
+                McpProxyServer::start(McpProxyContext {
+                    policy: Arc::clone(&policy),
+                    vault: Arc::clone(vault),
+                    events: Arc::clone(&audit),
+                    approval: approvals.client(),
+                    run_control: approvals.client().run_control(),
+                    authorization: ipc.authorization_gate(),
+                    resolver_executable: self.resolver_executable.clone(),
+                })
+                .context("failed to start MCP proxy")?,
+            ),
+            None => None,
+        };
         let wrapper_dir = match wrappers::create_wrapper_dir(&self.run_dir) {
             Ok(path) => path,
             Err(error) => {
@@ -195,6 +269,17 @@ impl Supervisor {
             if key.to_string_lossy().starts_with("LEGIRONS_") {
                 child_command.env_remove(key);
             }
+        }
+        if let Some(vault) = &vault {
+            child_command
+                .env_remove("MA_MCP_URL")
+                .env_remove("MA_MCP_TOKEN");
+            vault.scrub_child_command(&mut child_command);
+        }
+        if let Some(proxy) = &mcp {
+            child_command
+                .env("MA_MCP_URL", proxy.url())
+                .env("MA_MCP_TOKEN", proxy.token());
         }
         child_command
             .env("LEGIRONS_CONTROL_SOCKET", &socket_path)
@@ -233,13 +318,16 @@ impl Supervisor {
             }
         };
         self.process_group = Some(pgid);
-        approvals.start(prompt_factory(pgid));
+        let mut prompt = prompt_factory(pgid);
+        prompt.set_vault(vault.clone());
+        approvals.start(prompt);
         if let Err(error) = audit.emit(Event::ProcessStart {
             pid,
             command: command.to_owned(),
             cwd: cwd.to_owned(),
         }) {
             console.close_mutations();
+            ipc.close_authorization();
             let _ = approvals.shutdown(CancelReason::SupervisorShutdown);
             self.cleanup_failed_child(&mut child, &*audit);
             let _ = console.shutdown();
@@ -256,6 +344,7 @@ impl Supervisor {
                 &mut approvals,
                 &mut ipc,
                 &mut console,
+                &mut mcp,
                 &mut wrapper_guard,
                 anyhow::Error::from(error).context("failed to start operator console"),
             );
@@ -274,6 +363,7 @@ impl Supervisor {
                 &mut approvals,
                 &mut ipc,
                 &mut console,
+                &mut mcp,
                 &mut wrapper_guard,
                 anyhow::Error::from(error).context("failed to start run control socket"),
             );
@@ -350,6 +440,13 @@ impl Supervisor {
             ipc.shutdown(),
             "failed to shut down run control socket",
         );
+        if let Some(proxy) = mcp.as_mut() {
+            capture_error(
+                &mut cleanup_error,
+                proxy.shutdown(),
+                "failed to shut down MCP proxy",
+            );
+        }
         capture_error(
             &mut cleanup_error,
             wrapper_guard.cleanup(),
@@ -390,6 +487,7 @@ impl Supervisor {
         approvals: &mut ApprovalCoordinator,
         ipc: &mut IpcServer,
         console: &mut OperatorServer,
+        mcp: &mut Option<McpProxyServer>,
         wrapper_guard: &mut WrapperGuard,
         mut primary: anyhow::Error,
     ) -> Result<ExitStatus> {
@@ -409,6 +507,11 @@ impl Supervisor {
         self.process_group = None;
         if let Err(error) = ipc.shutdown() {
             primary = primary.context(format!("failed to shut down run control socket: {error}"));
+        }
+        if let Some(proxy) = mcp.as_mut() {
+            if let Err(error) = proxy.shutdown() {
+                primary = primary.context(format!("failed to shut down MCP proxy: {error}"));
+            }
         }
         if let Err(error) = wrapper_guard.cleanup() {
             primary = primary.context(format!("failed to remove per-run wrappers: {error}"));
@@ -500,6 +603,32 @@ impl Supervisor {
             })
         }
     }
+}
+
+fn validate_resolver_setup(policy: &PolicyEngine, executable: &Path) -> Result<()> {
+    if !executable.as_os_str().is_empty() {
+        return Ok(());
+    }
+    if let Some(config) = policy.config() {
+        for (name, server) in &config.mcp.servers {
+            let numeric_host = server
+                .url
+                .parse::<ureq::http::Uri>()
+                .ok()
+                .and_then(|uri| uri.host().map(str::to_owned))
+                .is_some_and(|host| {
+                    host.trim_matches(['[', ']'])
+                        .parse::<std::net::IpAddr>()
+                        .is_ok()
+                });
+            if !numeric_host {
+                return Err(anyhow!(
+                    "MCP server {name} requires a configured resolver executable"
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn drain_process_group(pgid: libc::pid_t, events: &dyn EventSink) -> std::io::Result<()> {
@@ -709,4 +838,43 @@ fn install_signal_handlers() -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod resolver_setup_tests {
+    use super::*;
+
+    fn policy_file(url: &str) -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("policy.toml");
+        std::fs::write(
+            &path,
+            format!(
+                "version = 1\n[mcp.servers.test]\nurl = \"{url}\"\ndefault_decision = \"deny\"\n"
+            ),
+        )
+        .unwrap();
+        (dir, path)
+    }
+
+    #[test]
+    fn hostname_policy_without_resolver_fails_before_starting_child() {
+        let (dir, policy) = policy_file("https://example.org/mcp");
+        let mut supervisor = Supervisor::new("test".into(), dir.path().join("run"));
+        supervisor.set_policy_path(Some(policy));
+        let error = supervisor.run("/bin/true", &[], "/").unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("requires a configured resolver executable"));
+        assert!(!dir.path().join("run").exists());
+    }
+
+    #[test]
+    fn numeric_upstreams_do_not_require_a_resolver() {
+        for url in ["http://127.0.0.1:8000/mcp", "https://[::1]/mcp"] {
+            let (_dir, path) = policy_file(url);
+            let policy = PolicyEngine::from_file(path).unwrap();
+            assert!(validate_resolver_setup(&policy, Path::new("")).is_ok());
+        }
+    }
 }

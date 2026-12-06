@@ -5,6 +5,17 @@ use std::sync::{Arc, Mutex, MutexGuard};
 pub(crate) struct AuthorizationState {
     pub active: bool,
     pub token: Option<String>,
+    close_hooks: Vec<Box<dyn FnOnce() + Send>>,
+}
+
+impl AuthorizationState {
+    fn close(&mut self) {
+        self.active = false;
+        self.token = None;
+        for hook in self.close_hooks.drain(..) {
+            hook();
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -18,6 +29,7 @@ impl AuthorizationGate {
             inner: Arc::new(Mutex::new(AuthorizationState {
                 active: true,
                 token: Some(token),
+                close_hooks: Vec::new(),
             })),
         }
     }
@@ -29,9 +41,16 @@ impl AuthorizationGate {
     }
 
     pub fn close(&self) {
+        self.lock().close();
+    }
+
+    pub(crate) fn on_close(&self, hook: Box<dyn FnOnce() + Send>) -> bool {
         let mut state = self.lock();
-        state.active = false;
-        state.token = None;
+        if !state.active {
+            return false;
+        }
+        state.close_hooks.push(hook);
+        true
     }
 
     pub fn is_active(&self) -> bool {
@@ -128,8 +147,7 @@ impl RunControl {
             approval_id,
         });
         if let Some(gate) = gate.as_mut() {
-            gate.active = false;
-            gate.token = None;
+            gate.close();
         }
         self.inner.kill_requested.store(true, Ordering::Release);
         audit.map(|()| true)

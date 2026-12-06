@@ -1,5 +1,7 @@
+use crate::policy::ActionTarget;
 use crate::run_state::RunState;
-use serde::Serialize;
+use crate::secrets::SecretVault;
+use serde::{Deserialize, Serialize};
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -25,6 +27,10 @@ pub struct EnforcementCapability {
 pub struct EnforcementManifest {
     pub audit: EnforcementCapability,
     pub git: EnforcementCapability,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mcp_http_proxy: Option<EnforcementCapability>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub credential_broker: Option<EnforcementCapability>,
     pub process_lifecycle: EnforcementCapability,
     pub process_group_cleanup: EnforcementCapability,
 }
@@ -42,6 +48,8 @@ impl Default for EnforcementManifest {
                 mechanism: "managed_path_wrapper",
                 scope: "git resolved through the supplied child PATH",
             },
+            mcp_http_proxy: None,
+            credential_broker: None,
             process_lifecycle: EnforcementCapability {
                 level: EnforcementLevel::Enforced,
                 mechanism: "direct_child_launch_wait",
@@ -56,14 +64,14 @@ impl Default for EnforcementManifest {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum OperatorSource {
     Terminal,
     Web,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RunKillSource {
     Terminal,
@@ -81,7 +89,7 @@ impl From<OperatorSource> for RunKillSource {
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type")]
 
 pub enum Event {
@@ -130,6 +138,8 @@ pub enum Event {
         argv: Vec<String>,
         cwd: String,
         executable: PathBuf,
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        target: Option<ActionTarget>,
         rule_id: String,
         reason: String,
         requested_at: String,
@@ -142,6 +152,8 @@ pub enum Event {
         operation: String,
         argv: Vec<String>,
         cwd: String,
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        target: Option<ActionTarget>,
         rule_id: String,
         reason: String,
         requested_at: String,
@@ -210,6 +222,7 @@ struct EventWriterState {
 struct EventWriterInner {
     run_dir: PathBuf,
     run_id: String,
+    vault: Option<Arc<SecretVault>>,
     state: Mutex<EventWriterState>,
 }
 
@@ -220,12 +233,21 @@ pub struct EventWriter {
 
 impl EventWriter {
     pub fn new(run_dir: PathBuf, run_id: String) -> std::io::Result<Self> {
+        Self::new_with_vault(run_dir, run_id, None)
+    }
+
+    pub fn new_with_vault(
+        run_dir: PathBuf,
+        run_id: String,
+        vault: Option<Arc<SecretVault>>,
+    ) -> std::io::Result<Self> {
         let file = create_private_file(run_dir.join("events.jsonl"))?;
         File::open(&run_dir)?.sync_all()?;
         Ok(Self {
             inner: Arc::new(EventWriterInner {
                 run_dir,
                 run_id,
+                vault,
                 state: Mutex::new(EventWriterState {
                     file,
                     poisoned: false,
@@ -254,6 +276,15 @@ impl EventWriter {
             ));
         }
 
+        let event = if let Some(vault) = &self.inner.vault {
+            let mut value = serde_json::to_value(event)
+                .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+            redact_json(&mut value, vault);
+            serde_json::from_value(value)
+                .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?
+        } else {
+            event
+        };
         let record = EventRecord {
             ts: chrono::Utc::now().to_rfc3339(),
             run_id: self.inner.run_id.clone(),
@@ -332,6 +363,26 @@ impl EventSink for EventRecorder {
     }
 }
 
+fn redact_json(value: &mut serde_json::Value, vault: &SecretVault) {
+    match value {
+        serde_json::Value::String(text) => *text = vault.redact(text),
+        serde_json::Value::Array(values) => {
+            for value in values {
+                redact_json(value, vault);
+            }
+        }
+        serde_json::Value::Object(values) => {
+            for (key, value) in values.iter_mut() {
+                // These are serde enum tags, not user-provided payload strings.
+                if key != "type" && key != "source" {
+                    redact_json(value, vault);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 fn create_private_file(path: PathBuf) -> std::io::Result<File> {
     let file = OpenOptions::new()
         .write(true)
@@ -351,6 +402,55 @@ mod tests {
     use std::fs::{File, OpenOptions};
     use std::sync::{Arc, Mutex};
     use tempfile::TempDir;
+
+    #[test]
+    fn redaction_preserves_event_discriminators_and_redacts_payloads() {
+        use crate::policy::SecretSpec;
+        use crate::secrets::SecretVault;
+        use std::collections::HashMap;
+
+        let temp = TempDir::new().unwrap();
+        let event_secret = temp.path().join("event-secret");
+        let source_secret = temp.path().join("source-secret");
+        std::fs::write(&event_secret, "process.start").unwrap();
+        std::fs::write(&source_secret, "terminal").unwrap();
+        let spec = |path| SecretSpec {
+            source: "file".into(),
+            var: None,
+            path: Some(path),
+            scrub_from_child: true,
+        };
+        let vault = Arc::new(
+            SecretVault::load(&HashMap::from([
+                ("event".into(), spec(event_secret)),
+                ("source".into(), spec(source_secret)),
+            ]))
+            .unwrap(),
+        );
+        let writer =
+            EventWriter::new_with_vault(temp.path().to_path_buf(), "run".into(), Some(vault))
+                .unwrap();
+        let record = writer
+            .record(Event::ProcessStart {
+                pid: 1,
+                command: "process.start terminal".into(),
+                cwd: "/tmp".into(),
+            })
+            .unwrap();
+        assert!(
+            matches!(record.event, Event::ProcessStart { ref command, .. }
+            if command == "[REDACTED_SECRET] [REDACTED_SECRET]")
+        );
+        writer
+            .record(Event::ApprovalApproved {
+                approval_id: "approval".into(),
+                source: super::OperatorSource::Terminal,
+            })
+            .unwrap();
+        let lines = std::fs::read_to_string(temp.path().join("events.jsonl")).unwrap();
+        assert!(lines.contains("\"type\":\"process.start\""));
+        assert!(lines.contains("\"source\":\"terminal\""));
+    }
 
     #[test]
     fn a_durable_write_failure_permanently_poisons_the_writer() {

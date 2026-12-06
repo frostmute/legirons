@@ -15,6 +15,8 @@ pub struct CliArgs {
 pub enum Subcommand {
     #[command(name = "run")]
     Run {
+        #[arg(long)]
+        policy: Option<PathBuf>,
         command: String,
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,

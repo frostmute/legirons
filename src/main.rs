@@ -1,6 +1,8 @@
 use clap::Parser;
 use legirons::{cli, ipc, policy, supervisor, wrappers};
 use std::ffi::OsString;
+use std::io::Write;
+use std::net::{IpAddr, ToSocketAddrs};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::os::unix::process::ExitStatusExt;
@@ -8,12 +10,22 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
+    if std::env::args_os().nth(1).as_deref()
+        == Some(std::ffi::OsStr::new("--legirons-internal-resolve"))
+    {
+        return run_internal_resolver();
+    }
+
     if wrappers::detect_wrapper_mode() {
         return run_git_wrapper();
     }
 
     let cli = cli::CliArgs::parse();
-    let cli::Subcommand::Run { command, args } = &cli.subcommand;
+    let cli::Subcommand::Run {
+        command,
+        args,
+        policy,
+    } = &cli.subcommand;
     let run_id = cli.run_id();
     let run_dir = match cli.run_dir(&run_id) {
         Ok(path) => path,
@@ -25,10 +37,76 @@ fn main() -> ExitCode {
     };
 
     let mut supervisor = supervisor::Supervisor::new(run_id, run_dir);
+    if let Ok(executable) = std::env::current_exe() {
+        supervisor.set_resolver_executable(executable);
+    }
+    supervisor.set_policy_path(policy.clone());
     match supervisor.run(command, args, &cwd.to_string_lossy()) {
         Ok(status) => exit_status_code(status),
         Err(error) => fail(&format!("{error:#}")),
     }
+}
+
+fn run_internal_resolver() -> ExitCode {
+    let mut args = std::env::args_os().skip(2);
+    let (Some(host), Some(port), None) = (args.next(), args.next(), args.next()) else {
+        return ExitCode::FAILURE;
+    };
+    let (Some(host), Some(port)) = (host.to_str(), port.to_str()) else {
+        return ExitCode::FAILURE;
+    };
+    if !valid_resolver_host(host)
+        || port.is_empty()
+        || port.len() > 5
+        || !port.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return ExitCode::FAILURE;
+    }
+    let Ok(port) = port.parse::<u16>() else {
+        return ExitCode::FAILURE;
+    };
+    if port == 0 {
+        return ExitCode::FAILURE;
+    }
+    let Ok(addresses) = (host, port).to_socket_addrs() else {
+        return ExitCode::FAILURE;
+    };
+    let mut unique = Vec::with_capacity(16);
+    for address in addresses {
+        if !unique.contains(&address) {
+            unique.push(address);
+            if unique.len() == 16 {
+                break;
+            }
+        }
+    }
+    if unique.is_empty() {
+        return ExitCode::FAILURE;
+    }
+    let stdout = std::io::stdout();
+    let mut output = stdout.lock();
+    for address in unique {
+        if writeln!(output, "{address}").is_err() {
+            return ExitCode::FAILURE;
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+fn valid_resolver_host(host: &str) -> bool {
+    if host.parse::<IpAddr>().is_ok() {
+        return true;
+    }
+    !host.is_empty()
+        && host.len() <= 253
+        && host.trim_end_matches('.').split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && label
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+        })
+        && !host.ends_with("..")
 }
 
 fn exit_status_code(status: std::process::ExitStatus) -> ExitCode {
