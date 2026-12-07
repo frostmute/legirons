@@ -187,6 +187,7 @@ impl Supervisor {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn run_with_approval_audit_and_lifecycle<F, G, H>(
         &mut self,
         command: &str,

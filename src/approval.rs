@@ -388,12 +388,9 @@ impl ApprovalCoordinator {
             self.client.inner.available.notify_all();
         }
         if let Some(worker) = self.worker.take() {
-            worker.join().map_err(|_| {
-                std::io::Error::new(
-                    std::io::ErrorKind::Other,
-                    "approval coordinator thread panicked",
-                )
-            })?;
+            worker
+                .join()
+                .map_err(|_| std::io::Error::other("approval coordinator thread panicked"))?;
         }
         Ok(())
     }

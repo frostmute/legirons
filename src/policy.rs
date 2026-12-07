@@ -117,6 +117,29 @@ fn default_timeout() -> u64 {
     30
 }
 
+pub(crate) fn valid_mcp_upstream(url: &str) -> bool {
+    let Ok(uri) = url.parse::<ureq::http::Uri>() else {
+        return false;
+    };
+    let Some(authority) = uri.authority() else {
+        return false;
+    };
+    if uri.host().is_none_or(str::is_empty)
+        || authority.as_str().contains('@')
+        || url.contains('#')
+        || (authority.as_str().contains(':')
+            && !authority.as_str().ends_with(']')
+            && authority.port_u16().is_none())
+    {
+        return false;
+    }
+    match uri.scheme_str() {
+        Some("https") => true,
+        Some("http") => uri.host() == Some("127.0.0.1"),
+        _ => false,
+    }
+}
+
 impl PolicyConfig {
     pub fn from_file(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref();
@@ -149,7 +172,7 @@ impl PolicyConfig {
         for (name, server) in &self.mcp.servers {
             if name.is_empty()
                 || name.contains('/')
-                || server.url.is_empty()
+                || !valid_mcp_upstream(&server.url)
                 || server.timeout_secs == 0
             {
                 bail!("invalid MCP server {name}");
@@ -217,7 +240,7 @@ pub enum Decision {
     Deny { rule_id: String, reason: String },
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct PolicyEngine {
     config: Option<PolicyConfig>,
 }
@@ -387,12 +410,6 @@ impl PolicyDecision {
                 reason: "action denied by policy".to_owned(),
             },
         }
-    }
-}
-
-impl Default for PolicyEngine {
-    fn default() -> Self {
-        Self { config: None }
     }
 }
 

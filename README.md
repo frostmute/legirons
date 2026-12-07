@@ -47,7 +47,7 @@ See [legirons.example.toml](legirons.example.toml) for Git rules, named environm
 
 With any policy file, the child receives `MA_MCP_URL` (the loopback base URL ending in `/mcp`) and `MA_MCP_TOKEN`. Configure an MCP client to use Streamable HTTP at `$MA_MCP_URL/<server-id>` with `Authorization: Bearer $MA_MCP_TOKEN`. The proxy accepts POST, GET, and DELETE; POST permits initialization, selected notifications, ping, tool listing/discovery, and `tools/call`, rejecting other methods. Tool calls are evaluated before forwarding; an approval binds the server, tool, and recursively key-sorted canonical JSON arguments and their SHA-256 hash. The same one-shot terminal/web coordinator handles Git and MCP approvals. Optional `annotate_tools_list` appends policy badges to tool descriptions; it is informational, not a replacement for enforcement.
 
-Upstreams require HTTPS, except literal `http://127.0.0.1` endpoints; redirects and environment-configured HTTP proxies are disabled. The proxy forwards selected MCP session/protocol headers, supports JSON and event-stream responses, and uses the named secret as an upstream bearer token when configured. It is a cooperative route, not a network firewall: clients can bypass it and connect directly.
+Upstreams require HTTPS, except literal `http://127.0.0.1` endpoints; URLs are validated before the child starts, and redirects and environment-configured HTTP proxies are disabled. The proxy forwards selected MCP session/protocol headers, supports JSON and event-stream responses, and uses the named secret as an upstream bearer token when configured. It is a cooperative route, not a network firewall: clients can bypass it and connect directly.
 
 Secrets support `source = "env"` with `var`, or `source = "file"` with `path`. File loading removes one trailing LF and optional preceding CR. Values must be nonempty ASCII graphic characters. Environment sources default to `scrub_from_child = true`; setting it false retains the variable, and `PATH` cannot be scrubbed because the Git wrapper needs it. Scrubbing does not hide readable secret files, other copies of a value, or same-UID process memory. Do not put secrets in command arguments.
 
@@ -194,6 +194,7 @@ src/
 
 ```bash
 cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
 cargo test --test milestone4_core
 cargo test --test milestone4
 cargo test --test milestone3
@@ -201,6 +202,8 @@ cargo test --test process_group_regression -- --test-threads=1
 cargo test --all-targets -- --test-threads=1
 cargo build --release
 ```
+
+Linux CI also runs `tests/mcp_client_smoke.py` against the release binary using the official MCP Python SDK, version 1.26.0, and a local upstream fixture.
 
 ### Local bare-remote console demonstration
 

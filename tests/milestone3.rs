@@ -154,10 +154,7 @@ impl EventSink for RecordingSink {
             .as_deref()
             == value["type"].as_str()
         {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::Other,
-                "injected audit failure",
-            ));
+            return Err(std::io::Error::other("injected audit failure"));
         }
         self.writer.emit(event)
     }

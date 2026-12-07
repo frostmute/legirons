@@ -96,6 +96,8 @@ impl MockUpstreamMcpServer {
                             stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{").unwrap();
                         } else if stall == Some("stream") {
                             stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: partial").unwrap();
+                        } else if stall == Some("idle_stream") {
+                            stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: ready\n\n").unwrap();
                         }
                         calls_bg.lock().unwrap().push(RecordedUpstreamCall {
                             auth_header: auth_header.clone(),
@@ -268,6 +270,24 @@ fn m45_child_helper() {
         let request: Value = serde_json::from_str(&command).unwrap();
         let server = request["server"].as_str().unwrap_or("github");
         let auth = request["token"].as_str().unwrap_or(&token);
+        if request["idle_stream"] == true {
+            let mut stream = TcpStream::connect(addr).unwrap();
+            let body = request["body"].to_string();
+            write!(stream, "POST /{prefix}/{server} HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {auth}\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+            let mut reader = BufReader::new(stream);
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if line == "data: ready\n" {
+                    break;
+                }
+            }
+            fs::write(dir.join("stream-ready"), "ready").unwrap();
+            wait_for(|| dir.join("close-stream").exists().then_some(()));
+            drop(reader);
+            fs::write(dir.join("stream-closed"), "closed").unwrap();
+            continue;
+        }
         let (status, body) = http(
             addr,
             "POST",
@@ -745,4 +765,69 @@ fn m45_missing_secret_fails_closed_and_manifest_labels_boundaries_honestly() {
         metadata["enforcement"]["credential_broker"]["level"],
         "enforced"
     );
+}
+
+#[test]
+fn invalid_upstream_urls_fail_before_child_spawn() {
+    for url in [
+        "http://192.0.2.1/mcp",
+        "https://",
+        "https://example.com:invalid/mcp",
+        "http://localhost/mcp",
+    ] {
+        let temp = TempDir::new().unwrap();
+        let policy = temp.path().join("policy.toml");
+        let marker = temp.path().join("spawned");
+        fs::write(
+            &policy,
+            format!(
+                "version = 1\n[mcp.servers.test]\nurl = {url:?}\ndefault_decision = \"deny\"\n"
+            ),
+        )
+        .unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_ma"))
+            .args(["run", "--policy"])
+            .arg(policy)
+            .args(["sh", "-c", "touch \"$M45_MARKER\""])
+            .env("HOME", temp.path())
+            .env("M45_MARKER", &marker)
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "accepted invalid URL {url}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("invalid MCP server"),
+            "unexpected error for {url}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(!marker.exists(), "spawned child for invalid URL {url}");
+    }
+}
+
+#[test]
+fn disconnected_idle_mcp_stream_records_interruption() {
+    let mut rig = Rig::new();
+    rig.send_request(
+        json!({"idle_stream": true, "body": call("get_issue", json!({"stall":"idle_stream"}))}),
+    );
+    wait_for(|| rig.temp.path().join("stream-ready").exists().then_some(()));
+    let log = rig.run_dir().join("events.jsonl");
+    thread::sleep(Duration::from_millis(300));
+    assert!(!fs::read_to_string(&log).unwrap().contains("mcp.completed"));
+    fs::write(rig.temp.path().join("close-stream"), "close").unwrap();
+    wait_for(|| rig.temp.path().join("stream-closed").exists().then_some(()));
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let events = fs::read_to_string(&log).unwrap();
+        if events.contains("mcp.completed") {
+            assert!(events.contains("\"outcome\":\"interrupted\""));
+            assert_eq!(events.matches("mcp.completed").count(), 1);
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "stream remained open after client disconnect"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+    rig.finish();
 }

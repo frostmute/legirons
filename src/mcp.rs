@@ -69,6 +69,53 @@ struct ActiveAgent {
     id: u64,
 }
 
+struct DisconnectMonitor {
+    done: Arc<AtomicBool>,
+    disconnected: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl DisconnectMonitor {
+    fn start(
+        stream: &TcpStream,
+        agent: ureq::Agent,
+        cancelled: Arc<transport::Cancellation>,
+    ) -> io::Result<Self> {
+        let stream = stream.try_clone()?;
+        let done = Arc::new(AtomicBool::new(false));
+        let disconnected = Arc::new(AtomicBool::new(false));
+        let worker_done = Arc::clone(&done);
+        let worker_disconnected = Arc::clone(&disconnected);
+        let thread = thread::Builder::new()
+            .name("legirons-mcp-disconnect".into())
+            .spawn(move || {
+                while !worker_done.load(Ordering::Acquire) {
+                    if peer_disconnected(&stream) {
+                        worker_disconnected.store(true, Ordering::Release);
+                        cancelled.stop();
+                        agent.shutdown();
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(20));
+                }
+            })?;
+        Ok(Self {
+            done,
+            disconnected,
+            thread: Some(thread),
+        })
+    }
+}
+
+impl Drop for DisconnectMonitor {
+    fn drop(&mut self) {
+        self.done.store(true, Ordering::Release);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
 impl Drop for ActiveAgent {
     fn drop(&mut self) {
         self.agents
@@ -275,10 +322,10 @@ fn read_request(stream: &mut TcpStream) -> io::Result<Request> {
             if protocol.replace(value.to_owned()).is_some() {
                 return Err(io::Error::other("duplicate protocol"));
             }
-        } else if name.eq_ignore_ascii_case("last-event-id") {
-            if last_event_id.replace(value.to_owned()).is_some() {
-                return Err(io::Error::other("duplicate event id"));
-            }
+        } else if name.eq_ignore_ascii_case("last-event-id")
+            && last_event_id.replace(value.to_owned()).is_some()
+        {
+            return Err(io::Error::other("duplicate event id"));
         }
     }
     let length = if method == "POST" {
@@ -711,16 +758,7 @@ fn handle(
     }
     // HTTP is limited to literal loopback endpoints for local MCP servers; all other upstreams require TLS.
     let url = &server.url;
-    let local_http = url.strip_prefix("http://").is_some_and(|rest| {
-        let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-        authority == "127.0.0.1"
-            || authority.strip_prefix("127.0.0.1:").is_some_and(|port| {
-                !port.is_empty()
-                    && port.bytes().all(|b| b.is_ascii_digit())
-                    && port.parse::<u16>().is_ok()
-            })
-    });
-    if !url.starts_with("https://") && !local_http {
+    if !crate::policy::valid_mcp_upstream(url) {
         let _ = response(stream, 502, b"", None);
         return;
     }
@@ -824,7 +862,7 @@ fn handle(
     agents
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .insert(agent_id, (agent.clone(), cancelled));
+        .insert(agent_id, (agent.clone(), Arc::clone(&cancelled)));
     let _active_agent = ActiveAgent {
         agents: Arc::clone(agents),
         id: agent_id,
@@ -876,6 +914,10 @@ fn handle(
         .next()
         .is_some_and(|value| value.trim().eq_ignore_ascii_case("text/event-stream"))
     {
+        let monitor = match DisconnectMonitor::start(stream, agent.clone(), cancelled) {
+            Ok(monitor) => monitor,
+            Err(_) => return,
+        };
         if write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\nX-Content-Type-Options: nosniff\r\n").is_err() { return; }
         if let Some(session) = &session {
             if write!(stream, "Mcp-Session-Id: {session}\r\n").is_err() {
@@ -909,6 +951,7 @@ fn handle(
                         if running.load(Ordering::Acquire)
                             && context.authorization.is_active()
                             && !context.run_control.kill_requested()
+                            && !monitor.disconnected.load(Ordering::Acquire)
                         {
                             completion.outcome = "upstream_error";
                         }
@@ -923,17 +966,17 @@ fn handle(
                 return;
             }
             if count == 0 {
-                if !event.is_empty() {
-                    if write_sse_event(stream, &event, annotate, &context.policy, server_id)
+                if !event.is_empty()
+                    && write_sse_event(stream, &event, annotate, &context.policy, server_id)
                         .is_err()
-                    {
-                        return;
-                    }
+                {
+                    return;
                 }
                 if let Some(completion) = &mut completion {
                     if running.load(Ordering::Acquire)
                         && context.authorization.is_active()
                         && !context.run_control.kill_requested()
+                        && !monitor.disconnected.load(Ordering::Acquire)
                     {
                         completion.outcome = "success";
                     }
@@ -1340,7 +1383,7 @@ mod tests {
             let server = thread::spawn(move || {
                 let (mut stream, _) = listener.accept().unwrap();
                 let mut request = [0; 1024];
-                stream.read(&mut request).unwrap();
+                assert!(stream.read(&mut request).unwrap() > 0);
                 thread::sleep(delay);
                 let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
             });
@@ -1423,7 +1466,7 @@ mod tests {
         let server = thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             let mut request = [0; 1024];
-            stream.read(&mut request).unwrap();
+            assert!(stream.read(&mut request).unwrap() > 0);
             stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nContent-Type: application/json\r\n\r\n").unwrap();
             thread::sleep(Duration::from_millis(900));
             let _ = stream.write_all(b"{}");
@@ -1467,7 +1510,7 @@ mod tests {
         let server = thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             let mut request = [0; 1024];
-            stream.read(&mut request).unwrap();
+            assert!(stream.read(&mut request).unwrap() > 0);
             stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n").unwrap();
             thread::sleep(Duration::from_millis(300));
             stream.write_all(b"data: ready\n\n").unwrap();
@@ -1517,7 +1560,7 @@ mod tests {
                 match listener.accept() {
                     Ok((mut stream, _)) => {
                         let mut request = [0; 1024];
-                        stream.read(&mut request).unwrap();
+                        assert!(stream.read(&mut request).unwrap() > 0);
                         stream
                             .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
                             .unwrap();

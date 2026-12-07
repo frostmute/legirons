@@ -289,9 +289,9 @@ impl IpcServer {
         self.approval.cancel_all(CancelReason::SupervisorShutdown);
         self.listener.take();
         let listener_result = if let Some(thread) = self.thread.take() {
-            thread.join().map_err(|_| {
-                std::io::Error::new(std::io::ErrorKind::Other, "IPC server thread panicked")
-            })
+            thread
+                .join()
+                .map_err(|_| std::io::Error::other("IPC server thread panicked"))
         } else {
             Ok(())
         };
@@ -301,10 +301,7 @@ impl IpcServer {
                 std::mem::take(&mut *self.handlers.lock().unwrap_or_else(|p| p.into_inner()));
             for handle in handles {
                 if handle.join().is_err() && first_error.is_none() {
-                    first_error = Some(std::io::Error::new(
-                        std::io::ErrorKind::Other,
-                        "IPC handler thread panicked",
-                    ));
+                    first_error = Some(std::io::Error::other("IPC handler thread panicked"));
                 }
             }
             first_error.map_or(Ok(()), Err)
@@ -337,8 +334,7 @@ fn unlink_socket_if_same(path: &Path, identity: SocketIdentity) -> std::io::Resu
         {
             std::fs::remove_file(path)
         }
-        Ok(_) => Err(std::io::Error::new(
-            std::io::ErrorKind::Other,
+        Ok(_) => Err(std::io::Error::other(
             "control socket entry changed; refusing to unlink it",
         )),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),

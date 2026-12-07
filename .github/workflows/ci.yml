@@ -1,0 +1,29 @@
+name: Linux checks
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.0
+          components: rustfmt, clippy
+      - name: Check formatting
+        run: cargo fmt --check
+      - name: Check Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Run tests
+        run: cargo test --locked --all-targets -- --test-threads=1
+      - name: Build release
+        run: cargo build --locked --release
+      - name: Install MCP client
+        run: |
+          python3 -m venv "$RUNNER_TEMP/legirons-mcp"
+          "$RUNNER_TEMP/legirons-mcp/bin/pip" install 'mcp==1.26.0'
+      - name: Exercise MCP client
+        run: '"$RUNNER_TEMP/legirons-mcp/bin/python" tests/mcp_client_smoke.py target/release/ma'

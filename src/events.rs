@@ -91,7 +91,6 @@ impl From<OperatorSource> for RunKillSource {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type")]
-
 pub enum Event {
     #[serde(rename = "process.start")]
     ProcessStart {
@@ -278,8 +277,7 @@ impl EventWriter {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if state.poisoned {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::Other,
+            return Err(std::io::Error::other(
                 "event writer is permanently unavailable after an earlier failure",
             ));
         }
@@ -403,7 +401,6 @@ fn redact_json(value: &mut serde_json::Value, vault: &SecretVault) {
 
 fn create_private_file(path: PathBuf) -> std::io::Result<File> {
     let file = OpenOptions::new()
-        .write(true)
         .append(true)
         .create_new(true)
         .mode(0o600)
