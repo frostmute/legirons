@@ -23,6 +23,7 @@
     runCommand: document.getElementById("run-command"),
     runPid: document.getElementById("run-pid"),
     runElapsed: document.getElementById("run-elapsed"),
+    auditHealth: document.getElementById("audit-health"),
     runCwd: document.getElementById("run-cwd"),
     runId: document.getElementById("run-id"),
     manifest: document.getElementById("manifest"),
@@ -151,6 +152,9 @@
     elements.runCommand.textContent = formatCommand(state.command, state.args);
     elements.runPid.textContent = text(state.pid, "—");
     elements.runElapsed.textContent = formatElapsed(state.started_at);
+    const auditHealth = state.audit_health;
+    elements.auditHealth.textContent = auditHealth === "healthy" ? "Healthy" : auditHealth === "failed" ? "Failed — audit recording unavailable" : "Unknown";
+    elements.auditHealth.dataset.health = auditHealth === "healthy" || auditHealth === "failed" ? auditHealth : "unknown";
     elements.runCwd.textContent = text(state.cwd);
     elements.runId.textContent = text(state.run_id);
   }

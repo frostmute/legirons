@@ -91,10 +91,22 @@ impl MockUpstreamMcpServer {
                         let body: serde_json::Value =
                             serde_json::from_slice(&buf[header_end..header_end + content_length])
                                 .expect("valid upstream JSON");
+                        let stall = body["params"]["arguments"]["stall"].as_str();
+                        if stall == Some("body") {
+                            stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{").unwrap();
+                        } else if stall == Some("stream") {
+                            stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: partial").unwrap();
+                        }
                         calls_bg.lock().unwrap().push(RecordedUpstreamCall {
                             auth_header: auth_header.clone(),
                             body: body.clone(),
                         });
+                        if stall.is_some() {
+                            while !shutdown_bg.load(Ordering::Acquire) {
+                                thread::sleep(Duration::from_millis(10));
+                            }
+                            continue;
+                        }
 
                         let expected = format!("Bearer {expected_bearer}");
                         let (status, resp_json) = if auth_header.as_deref() != Some(&expected) {
@@ -119,6 +131,10 @@ impl MockUpstreamMcpServer {
                                             ]
                                         }
                                     }),
+                                ),
+                                "tools/call" if body["params"]["arguments"]["fail"] == true => (
+                                    "503 Service Unavailable",
+                                    serde_json::json!({"error": "upstream failure"}),
                                 ),
                                 "tools/call" => (
                                     "200 OK",
@@ -454,6 +470,64 @@ impl Drop for Rig {
 
 fn call(name: &str, arguments: Value) -> Value {
     json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":arguments}})
+}
+
+fn assert_completion(fail: bool, expected_status: u16, outcome: &str) {
+    let mut rig = Rig::new();
+    let job = rig.send(call("get_issue", json!({"fail": fail})));
+    assert_eq!(rig.raw_response(job).0, expected_status);
+    rig.finish();
+    let events: Vec<Value> = fs::read_to_string(rig.run_dir().join("events.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let allow = events
+        .iter()
+        .find(|event| event["type"] == "tool.allow")
+        .unwrap();
+    let completed = events
+        .iter()
+        .find(|event| event["type"] == "mcp.completed")
+        .unwrap();
+    let request_id = allow["request_id"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .unwrap();
+    assert_eq!(completed["request_id"], request_id);
+    assert_eq!(completed["outcome"], outcome);
+    assert!(completed["elapsed_ms"].as_u64().is_some());
+}
+
+#[test]
+fn m45_completion_records_success() {
+    assert_completion(false, 200, "success");
+}
+
+#[test]
+fn m45_completion_records_upstream_failure() {
+    assert_completion(true, 502, "upstream_error");
+}
+
+#[test]
+fn m45_kill_records_interrupted_completion() {
+    for stage in ["headers", "body", "stream"] {
+        let mut rig = Rig::new();
+        rig.send(call("get_issue", json!({"stall": stage})));
+        wait_for(|| (!rig.upstream.calls.lock().unwrap().is_empty()).then_some(()));
+        assert_eq!(rig.post("/api/v1/run/kill"), 202);
+        wait_for(|| rig.child.try_wait().unwrap());
+        let events: Vec<Value> = fs::read_to_string(rig.run_dir().join("events.jsonl"))
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let completion = events
+            .iter()
+            .find(|event| event["type"] == "mcp.completed")
+            .unwrap();
+        assert_eq!(completion["outcome"], "interrupted", "stage {stage}");
+    }
 }
 
 #[test]

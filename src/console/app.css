@@ -175,6 +175,15 @@ main {
   color: var(--success);
 }
 
+#audit-health[data-health="healthy"] {
+  color: var(--success);
+}
+
+#audit-health[data-health="failed"] {
+  color: var(--danger);
+  font-weight: 750;
+}
+
 .run-status[data-kind="exited"],
 .run-status[data-kind="kill_requested"] {
   color: var(--danger);

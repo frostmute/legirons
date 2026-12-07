@@ -22,6 +22,26 @@ const MAX_HEADERS: usize = 16 * 1024;
 const MAX_WORKERS: usize = 16;
 const IO_TIMEOUT: Duration = Duration::from_secs(2);
 
+struct McpCompletion<'a> {
+    events: &'a dyn EventSink,
+    request_id: String,
+    started: Instant,
+    outcome: &'static str,
+}
+
+impl Drop for McpCompletion<'_> {
+    fn drop(&mut self) {
+        let elapsed_ms = self.started.elapsed().as_millis().min(u64::MAX as u128) as u64;
+        if let Err(error) = self.events.emit(Event::McpCompleted {
+            request_id: self.request_id.clone(),
+            elapsed_ms,
+            outcome: self.outcome.to_owned(),
+        }) {
+            eprintln!("legirons: failed to record MCP completion: {error}");
+        }
+    }
+}
+
 pub struct McpProxyContext {
     pub policy: Arc<PolicyEngine>,
     pub vault: Arc<SecretVault>,
@@ -770,13 +790,16 @@ fn handle(
         let _ = response(stream, 410, b"", None);
         return;
     }
+    let mut completion = None;
     if let Some((operation, approval_id)) = pending_allow {
+        let request_id = uuid::Uuid::new_v4().to_string();
         if context
             .events
             .emit(Event::ToolAllow {
                 tool: safe_server_tool,
                 operation,
                 approval_id,
+                request_id: Some(request_id.clone()),
             })
             .is_err()
         {
@@ -791,6 +814,12 @@ fn handle(
             );
             return;
         }
+        completion = Some(McpCompletion {
+            events: &*context.events,
+            request_id,
+            started: Instant::now(),
+            outcome: "interrupted",
+        });
     }
     agents
         .lock()
@@ -804,12 +833,23 @@ fn handle(
     let mut upstream = match agent.run(outbound) {
         Ok(result) => result,
         Err(_) => {
+            if let Some(completion) = &mut completion {
+                if running.load(Ordering::Acquire)
+                    && context.authorization.is_active()
+                    && !context.run_control.kill_requested()
+                {
+                    completion.outcome = "upstream_error";
+                }
+            }
             let _ = response(stream, 502, b"", None);
             return;
         }
     };
     let status = upstream.status().as_u16();
     if !(200..=299).contains(&status) {
+        if let Some(completion) = &mut completion {
+            completion.outcome = "upstream_error";
+        }
         let status = if matches!(status, 400 | 401 | 404 | 405 | 410) {
             status
         } else {
@@ -864,14 +904,39 @@ fn handle(
                 .read_until(b'\n', &mut line)
             {
                 Ok(count) => count,
-                Err(_) => return,
+                Err(_) => {
+                    if let Some(completion) = &mut completion {
+                        if running.load(Ordering::Acquire)
+                            && context.authorization.is_active()
+                            && !context.run_control.kill_requested()
+                        {
+                            completion.outcome = "upstream_error";
+                        }
+                    }
+                    return;
+                }
             };
             if event.len().saturating_add(count) > MAX_BODY {
+                if let Some(completion) = &mut completion {
+                    completion.outcome = "upstream_error";
+                }
                 return;
             }
             if count == 0 {
                 if !event.is_empty() {
-                    let _ = write_sse_event(stream, &event, annotate, &context.policy, server_id);
+                    if write_sse_event(stream, &event, annotate, &context.policy, server_id)
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+                if let Some(completion) = &mut completion {
+                    if running.load(Ordering::Acquire)
+                        && context.authorization.is_active()
+                        && !context.run_control.kill_requested()
+                    {
+                        completion.outcome = "success";
+                    }
                 }
                 return;
             }
@@ -894,6 +959,14 @@ fn handle(
         .is_err()
         || bytes.len() > MAX_BODY
     {
+        if let Some(completion) = &mut completion {
+            if running.load(Ordering::Acquire)
+                && context.authorization.is_active()
+                && !context.run_control.kill_requested()
+            {
+                completion.outcome = "upstream_error";
+            }
+        }
         let _ = response(stream, 502, b"", None);
         return;
     }
@@ -905,7 +978,11 @@ fn handle(
             }
         }
     }
-    let _ = response(stream, status, &bytes, session.as_deref());
+    if response(stream, status, &bytes, session.as_deref()).is_ok() {
+        if let Some(completion) = &mut completion {
+            completion.outcome = "success";
+        }
+    }
 }
 
 fn annotate_tools(value: &mut Value, policy: &PolicyEngine, server_id: &str) {

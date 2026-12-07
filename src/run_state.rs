@@ -18,6 +18,13 @@ pub enum RunStatus {
     },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AuditHealth {
+    Healthy,
+    Failed,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct PendingApprovalView {
     pub approval_id: String,
@@ -53,6 +60,7 @@ pub struct RunState {
     pub cwd: String,
     pub started_at: String,
     pub status: RunStatus,
+    pub audit_health: AuditHealth,
     pub pending_approval: Option<PendingApprovalView>,
     pub enforcement_manifest: EnforcementManifest,
     pub activity: VecDeque<ActivityItem>,
@@ -72,6 +80,7 @@ impl RunState {
             cwd: metadata.cwd.clone(),
             started_at: metadata.start_ts.clone(),
             status: RunStatus::Starting,
+            audit_health: AuditHealth::Healthy,
             pending_approval: None,
             enforcement_manifest: metadata.enforcement.clone(),
             activity: VecDeque::with_capacity(MAX_LIVE_ACTIVITY),
@@ -165,6 +174,7 @@ fn activity_fields(event: &Event) -> (&'static str, String, Option<&'static str>
         Event::ToolAllow {
             tool, operation, ..
         } => ("tool.allow", format!("{tool} {operation}"), Some("allow")),
+        Event::McpCompleted { outcome, .. } => ("mcp.completed", outcome.clone(), None),
         Event::ToolDeny {
             tool, operation, ..
         } => ("tool.deny", format!("{tool} {operation}"), Some("deny")),

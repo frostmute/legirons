@@ -71,6 +71,8 @@ Assets are embedded in `ma`; no Node runtime or separate files are required at r
 
 `GET /api/v1/state` is a bounded snapshot maintained in memory. It does not poll or parse `events.jsonl`; JSONL remains the durable forensic record. The HTTP listener is shut down after final `process.exit` recording and before `ma run` returns.
 
+The console shows audit writer health separately from its connection status. If recording an event fails, audit health becomes `failed` for the rest of the run, including when the console remains connected. The failed event is not added to the activity list.
+
 ## Enforcement provenance
 
 Every `metadata.json` contains a structured manifest so events cannot be presented as stronger than their boundary:
@@ -85,6 +87,8 @@ Every `metadata.json` contains a structured manifest so events cannot be present
 | Credential broker (with configured secrets) | `enforced` | `supervisor_env_scrub_inject` | Configured environment variables marked for scrubbing; no filesystem or same-UID isolation |
 
 Tool events remain factual `tool.request`, `approval.required`, `approval.activated`, `approval.approved`, `approval.denied`, `approval.killed`, `approval.expired`, `approval.cancelled`, `tool.allow`, `tool.deny`, and `run.kill_requested` records. `approval.killed` means an operator explicitly chose Kill and includes `source: "terminal"` or `"web"`; `approval.cancelled` represents other invalidation, including queued requests cancelled by a run Kill. “Blocked” means blocked through the managed wrapper, not impossible to perform another way.
+
+For an authorized MCP tool call, `tool.allow` carries a generated `request_id` shared with a subsequent `mcp.completed` event. Its `elapsed_ms` measures from authorization to the end of response forwarding. `success` means the HTTP response was forwarded successfully, `upstream_error` means the upstream request or response failed, and `interrupted` covers other incomplete forwarding, including cancellation and client disconnect. A successful HTTP response can still contain an MCP-level error. If the audit writer fails, the completion cannot be recorded and an error is reported on standard error.
 
 ## What Legirons Guarantees Today
 
@@ -142,6 +146,8 @@ Each run creates `~/.ma/runs/<random-run-id>/`:
 - `events.jsonl` (`0600`): append records written through one retained descriptor;
 - `control.sock` (`0600`): authenticated per-run Unix socket, removed only if its device/inode still matches the socket Legirons bound; and
 - `wrappers/git` inside `wrappers/` (`0700`): a temporary symlink to canonical `ma`.
+
+When the run directory path exceeds the Unix socket address limit, the control socket instead lives in a private `0700` per-run directory under `/tmp`. Legirons removes that directory after closing and removing its socket.
 
 Root-child exit first closes console mutations and the wrapper authorization gate, then cancels pending approvals before original-group cleanup. Supervisor shutdown and signals do the same; a wrapper disconnect cancels its own request. Choosing Kill closes the approval queue: the active request becomes `approval.killed`, every queued request is cancelled without receiving a prompt, authorization and console mutation gates close, and the supervisor uses the shared bounded process-group termination path. Shutdown invalidates the wrapper token before joining IPC handlers, verifies/removes only the original socket entry, removes only the expected `wrappers/git` entry, and then removes the wrapper directory only if empty. Unexpected attacker-added wrapper contents are left in place and reported rather than recursively deleted. Cleanup attempts every independent leg even when an audit, socket, wrapper, process, or console leg fails. After final `process.exit`, the loopback listener is closed before `ma run` returns.
 

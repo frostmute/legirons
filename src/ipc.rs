@@ -429,6 +429,7 @@ fn handle_connection(
                     tool: action.tool.clone(),
                     operation: action.operation.clone(),
                     approval_id: None,
+                    request_id: None,
                 })
                 .is_err()
             {
@@ -520,6 +521,7 @@ fn wait_for_approval(
                     tool: request.action().tool.clone(),
                     operation: request.action().operation.clone(),
                     approval_id,
+                    request_id: None,
                 })
                 .is_err()
             {
