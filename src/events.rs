@@ -120,6 +120,14 @@ pub enum Event {
         operation: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         approval_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request_id: Option<String>,
+    },
+    #[serde(rename = "mcp.completed")]
+    McpCompleted {
+        request_id: String,
+        elapsed_ms: u64,
+        outcome: String,
     },
     #[serde(rename = "tool.deny")]
     ToolDeny {
@@ -353,7 +361,17 @@ impl EventSink for EventRecorder {
             .serial
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let record = self.inner.writer.record(event)?;
+        let record = match self.inner.writer.record(event) {
+            Ok(record) => record,
+            Err(error) => {
+                self.inner
+                    .run_state
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .audit_health = crate::run_state::AuditHealth::Failed;
+                return Err(error);
+            }
+        };
         self.inner
             .run_state
             .lock()
@@ -489,6 +507,11 @@ mod tests {
 
     #[test]
     fn failed_durable_record_never_reaches_live_state() {
+        use crate::approval::{ApprovalConfig, ApprovalCoordinator};
+        use crate::console::OperatorServer;
+        use std::io::{Read, Write};
+        use std::net::TcpStream;
+
         let temp = TempDir::new().unwrap();
         let metadata = RunMetadata {
             run_id: "live-poison".to_owned(),
@@ -501,6 +524,23 @@ mod tests {
         let writer = EventWriter::new(temp.path().to_path_buf(), metadata.run_id.clone()).unwrap();
         let run_state = Arc::new(Mutex::new(RunState::new(&metadata)));
         let recorder = EventRecorder::new(writer.clone(), Arc::clone(&run_state));
+        let audit: Arc<dyn EventSink> = Arc::new(recorder.clone());
+        let coordinator = ApprovalCoordinator::pending(ApprovalConfig::default(), audit);
+        let mut server =
+            OperatorServer::bind(Arc::clone(&run_state), coordinator.register_resolver()).unwrap();
+        server.start().unwrap();
+        let url = server.operator_url();
+        let token = url.split_once("#token=").unwrap().1;
+        let fetch_health = || {
+            let mut stream = TcpStream::connect(server.local_addr()).unwrap();
+            write!(stream, "GET /api/v1/state HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n", server.local_addr()).unwrap();
+            let mut response = String::new();
+            stream.read_to_string(&mut response).unwrap();
+            let (headers, body) = response.split_once("\r\n\r\n").unwrap();
+            assert!(headers.starts_with("HTTP/1.1 200"));
+            serde_json::from_str::<serde_json::Value>(body).unwrap()["audit_health"].clone()
+        };
+        assert_eq!(fetch_health(), "healthy");
         {
             let mut state = writer
                 .inner
@@ -519,5 +559,21 @@ mod tests {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .activity
             .is_empty());
+        assert_eq!(
+            serde_json::to_value(run_state.lock().unwrap().snapshot()).unwrap()["audit_health"],
+            "failed"
+        );
+        assert_eq!(fetch_health(), "failed");
+        assert!(recorder
+            .emit(Event::ProcessSignal {
+                signal: "again".into()
+            })
+            .is_err());
+        assert_eq!(
+            serde_json::to_value(run_state.lock().unwrap().snapshot()).unwrap()["audit_health"],
+            "failed"
+        );
+        assert_eq!(fetch_health(), "failed");
+        server.shutdown().unwrap();
     }
 }

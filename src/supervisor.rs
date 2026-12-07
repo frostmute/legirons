@@ -14,6 +14,8 @@ use crate::secrets::SecretVault;
 use crate::wrappers;
 use anyhow::{anyhow, Context, Result};
 use std::net::{Ipv4Addr, SocketAddrV4};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicI32, Ordering};
@@ -22,6 +24,59 @@ use std::time::{Duration, Instant};
 
 const CLEANUP_GRACE: Duration = Duration::from_secs(1);
 static RECEIVED_SIGNAL: AtomicI32 = AtomicI32::new(0);
+
+struct SocketDirectory {
+    path: PathBuf,
+    device: u64,
+    inode: u64,
+}
+
+impl SocketDirectory {
+    fn create() -> std::io::Result<Self> {
+        let path = Path::new("/tmp").join(format!("legirons-{}", uuid::Uuid::new_v4()));
+        let mut builder = std::fs::DirBuilder::new();
+        builder.mode(0o700).create(&path)?;
+        let metadata = match std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))
+            .and_then(|()| std::fs::symlink_metadata(&path))
+        {
+            Ok(metadata) => metadata,
+            Err(error) => {
+                let _ = std::fs::remove_dir(&path);
+                return Err(error);
+            }
+        };
+        Ok(Self {
+            path,
+            device: metadata.dev(),
+            inode: metadata.ino(),
+        })
+    }
+
+    fn cleanup(&self) -> std::io::Result<()> {
+        match std::fs::symlink_metadata(&self.path) {
+            Ok(metadata)
+                if metadata.is_dir()
+                    && metadata.dev() == self.device
+                    && metadata.ino() == self.inode =>
+            {
+                std::fs::remove_dir(&self.path)
+            }
+            Ok(_) => Err(std::io::Error::other(
+                "socket directory changed; refusing to remove it",
+            )),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+}
+
+impl Drop for SocketDirectory {
+    fn drop(&mut self) {
+        if let Err(error) = self.cleanup() {
+            eprintln!("legirons: failed to remove socket directory: {error}");
+        }
+    }
+}
 
 extern "C" fn signal_handler(signal: libc::c_int) {
     RECEIVED_SIGNAL.store(signal, Ordering::Relaxed);
@@ -220,7 +275,17 @@ impl Supervisor {
         if self.fail_console_start_for_test {
             console.fail_start_for_test();
         }
-        let socket_path = self.run_dir.join("control.sock");
+        let default_socket_path = self.run_dir.join("control.sock");
+        let address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+        let socket_dir =
+            if default_socket_path.as_os_str().as_bytes().len() >= address.sun_path.len() {
+                Some(SocketDirectory::create().context("failed to create short socket directory")?)
+            } else {
+                None
+            };
+        let socket_path = socket_dir
+            .as_ref()
+            .map_or(default_socket_path, |dir| dir.path.join("control.sock"));
         let token = uuid::Uuid::new_v4().to_string();
         let mut ipc = IpcServer::bind_with_approval(
             socket_path.clone(),
@@ -440,6 +505,13 @@ impl Supervisor {
             ipc.shutdown(),
             "failed to shut down run control socket",
         );
+        if let Some(dir) = &socket_dir {
+            capture_error(
+                &mut cleanup_error,
+                dir.cleanup(),
+                "failed to remove socket directory",
+            );
+        }
         if let Some(proxy) = mcp.as_mut() {
             capture_error(
                 &mut cleanup_error,

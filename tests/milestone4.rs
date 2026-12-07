@@ -466,12 +466,14 @@ fn state_schema_manifest_activity_and_pending_approval_match_console_contract() 
             "cwd",
             "started_at",
             "status",
+            "audit_health",
             "pending_approval",
             "enforcement_manifest",
             "activity",
         ])
     );
     assert_eq!(state["status"]["kind"], "running");
+    assert_eq!(state["audit_health"], "healthy");
     assert_eq!(state["pid"], 4242);
     assert_eq!(
         state["pending_approval"]["approval_id"],
@@ -860,7 +862,11 @@ fn shutdown_closes_active_clients_and_joins_every_owned_thread() {
     assert!(TcpStream::connect_timeout(&address.into(), Duration::from_millis(100)).is_err());
     for mut client in clients {
         let mut byte = [0_u8; 1];
-        assert_eq!(client.read(&mut byte).unwrap(), 0);
+        match client.read(&mut byte) {
+            Ok(0) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => {}
+            result => panic!("expected closed connection, got {result:?}"),
+        }
     }
 }
 

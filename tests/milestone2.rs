@@ -732,3 +732,57 @@ fn direct_cli_accepts_hyphenated_shell_arguments_without_separator() {
     );
     assert_eq!(output.stdout, b"direct-cli");
 }
+
+#[test]
+fn long_home_path_supports_managed_git_and_cleans_socket() {
+    let temp = TempDir::new().unwrap();
+    let home = temp.path().join("long-home".repeat(15));
+    let repo = temp.path().join("repo");
+    fs::create_dir(&home).unwrap();
+    fs::create_dir(&repo).unwrap();
+    run_git(&repo, &["init", "-q"]);
+    let mut child = Command::new(ma_binary())
+        .env("HOME", &home)
+        .current_dir(&repo)
+        .args([
+            "run",
+            "sh",
+            "-c",
+            "printf '%s\\n' \"$LEGIRONS_CONTROL_SOCKET\"; git status --short; read answer",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let socket_path = PathBuf::from(line.trim());
+    assert_eq!(
+        fs::metadata(socket_path.parent().unwrap())
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o700
+    );
+    assert_eq!(
+        fs::metadata(&socket_path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    child.stdin.take().unwrap().write_all(b"done\n").unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!socket_path.exists());
+    assert!(!socket_path.parent().unwrap().exists());
+    let run = only_new_run(&HashSet::new(), &home);
+    let (_, events) = read_events(&run);
+    assert!(events.iter().any(|event| event["type"] == "tool.allow"));
+    assert_eq!(events.last().unwrap()["type"], "process.exit");
+}
