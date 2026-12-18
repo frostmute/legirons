@@ -4,8 +4,8 @@ use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::PathBuf;
 
 #[derive(Parser, Debug)]
-#[command(name = "ma")]
-#[command(version = "0.1.0")]
+#[command(name = "legiron")]
+#[command(version)]
 pub struct CliArgs {
     #[command(subcommand)]
     pub subcommand: Subcommand,
@@ -21,6 +21,49 @@ pub enum Subcommand {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    #[command(name = "runs")]
+    Runs {
+        #[command(subcommand)]
+        command: RunsCommand,
+    },
+}
+
+#[derive(Parser, Debug)]
+pub enum RunsCommand {
+    /// Remove completed run directories according to retention flags.
+    #[command(name = "prune")]
+    Prune {
+        /// Delete runs older than this duration (e.g. 30d, 12h, 45m, 60s). Defaults to 30d when --keep is omitted.
+        #[arg(long)]
+        older_than: Option<String>,
+        /// Keep at least the N newest non-live runs.
+        #[arg(long)]
+        keep: Option<usize>,
+        /// Print what would be removed without deleting anything.
+        #[arg(long)]
+        dry_run: bool,
+    },
+}
+
+pub fn runs_root() -> Result<PathBuf> {
+    let state_base = match std::env::var_os("XDG_STATE_HOME") {
+        Some(value) if !value.is_empty() => {
+            let path = PathBuf::from(value);
+            if path.is_absolute() {
+                path
+            } else {
+                dirs::home_dir()
+                    .context("cannot find home directory")?
+                    .join(".local")
+                    .join("state")
+            }
+        }
+        _ => dirs::home_dir()
+            .context("cannot find home directory")?
+            .join(".local")
+            .join("state"),
+    };
+    Ok(state_base.join("legiron").join("runs"))
 }
 
 impl CliArgs {
@@ -29,10 +72,7 @@ impl CliArgs {
     }
 
     pub fn run_dir(&self, run_id: &str) -> Result<PathBuf> {
-        let runs = dirs::home_dir()
-            .context("cannot find home directory")?
-            .join(".ma")
-            .join("runs");
+        let runs = runs_root()?;
         std::fs::create_dir_all(&runs).context("failed to create runs directory")?;
         let run_dir = runs.join(run_id);
         let mut builder = std::fs::DirBuilder::new();

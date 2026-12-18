@@ -47,13 +47,13 @@ pub fn canonical_current_exe() -> std::io::Result<PathBuf> {
 }
 
 pub fn create_wrapper_dir(run_dir: &Path) -> std::io::Result<PathBuf> {
-    let ma_binary = canonical_current_exe()?;
+    let legiron_binary = canonical_current_exe()?;
     let wrapper_dir = run_dir.join("wrappers");
     let mut builder = fs::DirBuilder::new();
     builder.mode(0o700);
     builder.create(&wrapper_dir)?;
     let setup_result = fs::set_permissions(&wrapper_dir, fs::Permissions::from_mode(0o700))
-        .and_then(|()| std::os::unix::fs::symlink(ma_binary, wrapper_dir.join("git")));
+        .and_then(|()| std::os::unix::fs::symlink(legiron_binary, wrapper_dir.join("git")));
     if let Err(error) = setup_result {
         let _ = fs::remove_file(wrapper_dir.join("git"));
         let _ = fs::remove_dir(&wrapper_dir);

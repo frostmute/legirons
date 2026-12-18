@@ -41,7 +41,7 @@ impl Default for EnforcementManifest {
             audit: EnforcementCapability {
                 level: EnforcementLevel::Observe,
                 mechanism: "local_jsonl",
-                scope: "events emitted by Legirons",
+                scope: "events emitted by LegIrons",
             },
             git: EnforcementCapability {
                 level: EnforcementLevel::Cooperative,

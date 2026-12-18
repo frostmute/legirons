@@ -1,5 +1,5 @@
 use clap::Parser;
-use legirons::{cli, ipc, policy, supervisor, wrappers};
+use legiron::{cli, ipc, policy, runs, supervisor, wrappers};
 use std::ffi::OsString;
 use std::io::Write;
 use std::net::{IpAddr, ToSocketAddrs};
@@ -11,7 +11,7 @@ use std::process::ExitCode;
 
 fn main() -> ExitCode {
     if std::env::args_os().nth(1).as_deref()
-        == Some(std::ffi::OsStr::new("--legirons-internal-resolve"))
+        == Some(std::ffi::OsStr::new("--legiron-internal-resolve"))
     {
         return run_internal_resolver();
     }
@@ -21,11 +21,21 @@ fn main() -> ExitCode {
     }
 
     let cli = cli::CliArgs::parse();
-    let cli::Subcommand::Run {
-        command,
-        args,
-        policy,
-    } = &cli.subcommand;
+    let (command, args, policy) = match &cli.subcommand {
+        cli::Subcommand::Run {
+            command,
+            args,
+            policy,
+        } => (command, args, policy),
+        cli::Subcommand::Runs {
+            command:
+                cli::RunsCommand::Prune {
+                    older_than,
+                    keep,
+                    dry_run,
+                },
+        } => return run_prune(older_than.as_deref(), *keep, *dry_run),
+    };
     let run_id = cli.run_id();
     let run_dir = match cli.run_dir(&run_id) {
         Ok(path) => path,
@@ -118,13 +128,13 @@ fn exit_status_code(status: std::process::ExitStatus) -> ExitCode {
 }
 
 fn run_git_wrapper() -> ExitCode {
-    let socket = match std::env::var_os("LEGIRONS_CONTROL_SOCKET") {
+    let socket = match std::env::var_os("LEGIRON_CONTROL_SOCKET") {
         Some(value) => PathBuf::from(value),
-        None => return fail("LEGIRONS_CONTROL_SOCKET is not set; refusing intercepted action"),
+        None => return fail("LEGIRON_CONTROL_SOCKET is not set; refusing intercepted action"),
     };
-    let token = match std::env::var("LEGIRONS_RUN_TOKEN") {
+    let token = match std::env::var("LEGIRON_RUN_TOKEN") {
         Ok(value) if !value.is_empty() => value,
-        _ => return fail("LEGIRONS_RUN_TOKEN is not set; refusing intercepted action"),
+        _ => return fail("LEGIRON_RUN_TOKEN is not set; refusing intercepted action"),
     };
     let cwd = match std::env::current_dir() {
         Ok(path) => path,
@@ -188,9 +198,9 @@ fn run_git_wrapper() -> ExitCode {
         "deny" => {
             let operation = policy::git_operation(&logical_argv);
             if operation.is_empty() {
-                eprintln!("legirons: blocked `git`");
+                eprintln!("legiron: blocked `git`");
             } else {
-                eprintln!("legirons: blocked `git {operation}`");
+                eprintln!("legiron: blocked `git {operation}`");
             }
             eprintln!(
                 "rule: {}",
@@ -223,7 +233,51 @@ fn valid_resolved_executable(path: &Path) -> bool {
         .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
 }
 
+fn run_prune(older_than: Option<&str>, keep: Option<usize>, dry_run: bool) -> ExitCode {
+    let options = match runs::PruneOptions::from_cli(older_than, keep, dry_run) {
+        Ok(options) => options,
+        Err(error) => return fail(&format!("invalid prune options: {error:#}")),
+    };
+    let root = match cli::runs_root() {
+        Ok(root) => root,
+        Err(error) => return fail(&format!("cannot determine runs directory: {error:#}")),
+    };
+    let report = match runs::prune_runs(&root, &options, std::time::SystemTime::now()) {
+        Ok(report) => report,
+        Err(error) => return fail(&format!("failed to prune runs: {error:#}")),
+    };
+    for path in &report.would_remove {
+        println!("would remove {}", path.display());
+    }
+    for path in &report.removed {
+        println!("removed {}", path.display());
+    }
+    for skipped in &report.skipped {
+        eprintln!(
+            "legiron: skipped {}: {}",
+            skipped.path.display(),
+            skipped.reason
+        );
+    }
+    if dry_run {
+        println!(
+            "dry-run complete: {} would be removed, {} kept, {} skipped",
+            report.would_remove.len(),
+            report.kept.len(),
+            report.skipped.len()
+        );
+    } else {
+        println!(
+            "prune complete: {} removed, {} kept, {} skipped",
+            report.removed.len(),
+            report.kept.len(),
+            report.skipped.len()
+        );
+    }
+    ExitCode::SUCCESS
+}
+
 fn fail(message: &str) -> ExitCode {
-    eprintln!("legirons: {message}");
+    eprintln!("legiron: {message}");
     ExitCode::from(1)
 }

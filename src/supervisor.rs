@@ -10,6 +10,7 @@ use crate::ipc::IpcServer;
 use crate::mcp::{McpProxyContext, McpProxyServer};
 use crate::policy::PolicyEngine;
 use crate::run_state::RunState;
+use crate::runs::RunLock;
 use crate::secrets::SecretVault;
 use crate::wrappers;
 use anyhow::{anyhow, Context, Result};
@@ -33,7 +34,7 @@ struct SocketDirectory {
 
 impl SocketDirectory {
     fn create() -> std::io::Result<Self> {
-        let path = Path::new("/tmp").join(format!("legirons-{}", uuid::Uuid::new_v4()));
+        let path = Path::new("/tmp").join(format!("legiron-{}", uuid::Uuid::new_v4()));
         let mut builder = std::fs::DirBuilder::new();
         builder.mode(0o700).create(&path)?;
         let metadata = match std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))
@@ -73,7 +74,7 @@ impl SocketDirectory {
 impl Drop for SocketDirectory {
     fn drop(&mut self) {
         if let Err(error) = self.cleanup() {
-            eprintln!("legirons: failed to remove socket directory: {error}");
+            eprintln!("legiron: failed to remove socket directory: {error}");
         }
     }
 }
@@ -204,71 +205,40 @@ impl Supervisor {
         H: Fn(CancelReason),
     {
         RECEIVED_SIGNAL.store(0, Ordering::Relaxed);
-        let policy = Arc::new(match &self.policy_path {
-            Some(path) => PolicyEngine::from_file(path).context("failed to load policy")?,
-            None => PolicyEngine::new(),
-        });
-        validate_resolver_setup(&policy, &self.resolver_executable)?;
-        if policy.config().is_some_and(|config| {
-            config.secrets.values().any(|spec| {
-                spec.source == "env" && spec.scrub_from_child && spec.var.as_deref() == Some("PATH")
-            })
-        }) {
-            return Err(anyhow!(
-                "PATH cannot be scrubbed as a secret because the git wrapper requires it"
-            ));
-        }
-        let vault = match policy.config() {
-            Some(config) => Some(Arc::new(
-                SecretVault::load(&config.secrets).context("failed to load secrets")?,
-            )),
-            None => None,
-        };
-        let events =
-            EventWriter::new_with_vault(self.run_dir.clone(), self.run_id.clone(), vault.clone())
-                .context("failed to create private event log")?;
-        let mut enforcement = EnforcementManifest::default();
-        if let Some(config) = policy.config() {
-            enforcement.audit.scope =
-                "events emitted by Legirons; loaded secret values of at least 8 bytes are redacted";
-            enforcement.mcp_http_proxy = Some(EnforcementCapability {
-                level: EnforcementLevel::Cooperative,
-                mechanism: "loopback_http_proxy",
-                scope: "MCP traffic routed through MA_MCP_URL",
-            });
-            if !config.secrets.is_empty() {
-                enforcement.credential_broker = Some(EnforcementCapability {
-                    level: EnforcementLevel::Enforced,
-                    mechanism: "supervisor_env_scrub_inject",
-                    scope: "configured environment variables marked for scrubbing; no filesystem or same-UID process isolation",
-                });
-            }
-        }
-        let redact = |value: &str| match &vault {
-            Some(vault) => vault.redact(value),
-            None => value.to_owned(),
-        };
-        let metadata = RunMetadata {
-            run_id: self.run_id.clone(),
-            command: redact(command),
-            args: args.iter().map(|arg| redact(arg)).collect(),
-            cwd: redact(cwd),
-            start_ts: chrono::Utc::now().to_rfc3339(),
-            enforcement,
-        };
-        events
-            .write_metadata(&metadata)
-            .context("failed to create run metadata")?;
-        let run_state = Arc::new(Mutex::new(RunState::new(&metadata)));
-        self.run_state = Some(Arc::clone(&run_state));
-        let recorder = EventRecorder::new(events, run_state);
+        let prepared = self.prepare_run(command, args, cwd, approval_config, audit_factory)?;
+        let mut started = self.spawn_and_start_services(
+            prepared,
+            command,
+            cwd,
+            prompt_factory,
+            &authorization_closed,
+        )?;
+        let (root_status, group_already_drained) =
+            self.wait_for_root_exit(&mut started, &authorization_closed);
+        self.shutdown_run(started, root_status, group_already_drained)
+    }
 
+    fn prepare_run<G>(
+        &mut self,
+        command: &str,
+        args: &[String],
+        cwd: &str,
+        approval_config: ApprovalConfig,
+        audit_factory: G,
+    ) -> Result<PreparedRun>
+    where
+        G: FnOnce(&EventRecorder) -> Arc<dyn EventSink>,
+    {
+        let (policy, vault) = self.load_policy_and_secrets()?;
+        let recorder = self.init_run_metadata(command, args, cwd, &policy, &vault)?;
+        let run_lock = RunLock::acquire(&self.run_dir)?;
         install_signal_handlers().context("failed to install signal handlers")?;
+
         let original_path = std::env::var_os("PATH").unwrap_or_default();
         let real_git = wrappers::discover_real_binary("git")
             .ok_or_else(|| anyhow!("cannot locate an executable git on PATH"))?;
         let audit = audit_factory(&recorder);
-        let mut approvals = ApprovalCoordinator::pending(approval_config, Arc::clone(&audit));
+        let approvals = ApprovalCoordinator::pending(approval_config, Arc::clone(&audit));
         let resolver = approvals.register_resolver();
         let mut console =
             OperatorServer::bind_at(self.console_addr, recorder.run_state(), resolver)
@@ -276,17 +246,7 @@ impl Supervisor {
         if self.fail_console_start_for_test {
             console.fail_start_for_test();
         }
-        let default_socket_path = self.run_dir.join("control.sock");
-        let address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
-        let socket_dir =
-            if default_socket_path.as_os_str().as_bytes().len() >= address.sun_path.len() {
-                Some(SocketDirectory::create().context("failed to create short socket directory")?)
-            } else {
-                None
-            };
-        let socket_path = socket_dir
-            .as_ref()
-            .map_or(default_socket_path, |dir| dir.path.join("control.sock"));
+        let (socket_dir, socket_path) = create_socket_path(&self.run_dir)?;
         let token = uuid::Uuid::new_v4().to_string();
         let mut ipc = IpcServer::bind_with_approval(
             socket_path.clone(),
@@ -297,7 +257,7 @@ impl Supervisor {
         )
         .context("failed to bind run control socket")?;
         ipc.set_policy(Arc::clone(&policy));
-        let mut mcp = match &vault {
+        let mcp = match &vault {
             Some(vault) => Some(
                 McpProxyServer::start(McpProxyContext {
                     policy: Arc::clone(&policy),
@@ -319,56 +279,122 @@ impl Supervisor {
                 return Err(error).context("failed to create per-run wrappers");
             }
         };
-        let mut wrapper_guard = WrapperGuard::new(wrapper_dir);
+        let wrapper_guard = WrapperGuard::new(wrapper_dir);
         let child_path = wrappers::wrapper_path(wrapper_guard.path(), &original_path)
             .context("failed to construct child PATH")?;
+        let child_command = build_child_command(
+            command,
+            args,
+            cwd,
+            &child_path,
+            vault.as_deref(),
+            mcp.as_ref(),
+            &socket_path,
+            &token,
+        );
 
-        let mut child_command = Command::new(command);
-        child_command
-            .args(args)
-            .current_dir(cwd)
-            .stdin(Stdio::inherit())
-            .stdout(Stdio::inherit())
-            .stderr(Stdio::inherit())
-            .env("PATH", child_path);
-        for (key, _) in std::env::vars_os() {
-            if key.to_string_lossy().starts_with("LEGIRONS_") {
-                child_command.env_remove(key);
-            }
-        }
-        if let Some(vault) = &vault {
-            child_command
-                .env_remove("MA_MCP_URL")
-                .env_remove("MA_MCP_TOKEN");
-            vault.scrub_child_command(&mut child_command);
-        }
-        if let Some(proxy) = &mcp {
-            child_command
-                .env("MA_MCP_URL", proxy.url())
-                .env("MA_MCP_TOKEN", proxy.token());
-        }
-        child_command
-            .env("LEGIRONS_CONTROL_SOCKET", &socket_path)
-            .env("LEGIRONS_RUN_TOKEN", &token);
-        use std::os::unix::process::CommandExt;
-        child_command.process_group(0);
+        Ok(PreparedRun {
+            vault,
+            audit,
+            approvals,
+            console,
+            run_lock,
+            socket_dir,
+            token,
+            ipc,
+            mcp,
+            wrapper_guard,
+            child_command,
+        })
+    }
 
-        eprintln!("legirons: operator console: {}", console.operator_url());
+    fn load_policy_and_secrets(&self) -> Result<(Arc<PolicyEngine>, Option<Arc<SecretVault>>)> {
+        let policy = Arc::new(match &self.policy_path {
+            Some(path) => PolicyEngine::from_file(path).context("failed to load policy")?,
+            None => PolicyEngine::new(),
+        });
+        validate_resolver_setup(&policy, &self.resolver_executable)?;
+        if policy.config().is_some_and(|config| {
+            config.secrets.values().any(|spec| {
+                spec.source == "env" && spec.scrub_from_child && spec.var.as_deref() == Some("PATH")
+            })
+        }) {
+            return Err(anyhow!(
+                "PATH cannot be scrubbed as a secret because the git wrapper requires it"
+            ));
+        }
+        let vault = match policy.config() {
+            Some(config) => Some(Arc::new(
+                SecretVault::load(&config.secrets).context("failed to load secrets")?,
+            )),
+            None => None,
+        };
+        Ok((policy, vault))
+    }
 
-        let mut child = match child_command.spawn() {
+    fn init_run_metadata(
+        &mut self,
+        command: &str,
+        args: &[String],
+        cwd: &str,
+        policy: &PolicyEngine,
+        vault: &Option<Arc<SecretVault>>,
+    ) -> Result<EventRecorder> {
+        let events =
+            EventWriter::new_with_vault(self.run_dir.clone(), self.run_id.clone(), vault.clone())
+                .context("failed to create private event log")?;
+        let enforcement = build_enforcement_manifest(policy);
+        let redact = |value: &str| match vault {
+            Some(vault) => vault.redact(value),
+            None => value.to_owned(),
+        };
+        let metadata = RunMetadata {
+            run_id: self.run_id.clone(),
+            command: redact(command),
+            args: args.iter().map(|arg| redact(arg)).collect(),
+            cwd: redact(cwd),
+            start_ts: chrono::Utc::now().to_rfc3339(),
+            enforcement,
+        };
+        events
+            .write_metadata(&metadata)
+            .context("failed to create run metadata")?;
+        let run_state = Arc::new(Mutex::new(RunState::new(&metadata)));
+        self.run_state = Some(Arc::clone(&run_state));
+        Ok(EventRecorder::new(events, run_state))
+    }
+
+    fn spawn_and_start_services<F, H>(
+        &mut self,
+        mut prepared: PreparedRun,
+        command: &str,
+        cwd: &str,
+        prompt_factory: F,
+        authorization_closed: &H,
+    ) -> Result<StartedRun>
+    where
+        F: FnOnce(libc::pid_t) -> Box<dyn ApprovalPrompt>,
+        H: Fn(CancelReason),
+    {
+        eprintln!(
+            "legiron: operator console: {}",
+            prepared.console.operator_url()
+        );
+
+        let mut child = match prepared.child_command.spawn() {
             Ok(child) => child,
             Err(error) => {
-                let shutdown = ipc.shutdown();
-                let wrapper_cleanup = wrapper_guard.cleanup();
-                drop(child_command);
-                drop(token);
+                let shutdown = prepared.ipc.shutdown();
+                let wrapper_cleanup = prepared.wrapper_guard.cleanup();
+                drop(prepared.child_command);
+                drop(prepared.token);
                 let _ = shutdown;
                 let _ = wrapper_cleanup;
                 return Err(error).with_context(|| format!("failed to spawn '{command}'"));
             }
         };
-        drop(child_command);
-        drop(token);
+        drop(prepared.child_command);
+        drop(prepared.token);
 
         let pid = child.id();
         let pgid = match libc::pid_t::try_from(pid).ok().filter(|value| *value > 0) {
@@ -376,8 +402,8 @@ impl Supervisor {
             None => {
                 let _ = child.kill();
                 let _ = wait_child_bounded(&mut child, CLEANUP_GRACE);
-                let _ = ipc.shutdown();
-                let _ = wrapper_guard.cleanup();
+                let _ = prepared.ipc.shutdown();
+                let _ = prepared.wrapper_guard.cleanup();
                 return Err(anyhow!(
                     "spawned child PID cannot be represented as a process group"
                 ));
@@ -385,108 +411,139 @@ impl Supervisor {
         };
         self.process_group = Some(pgid);
         let mut prompt = prompt_factory(pgid);
-        prompt.set_vault(vault.clone());
-        approvals.start(prompt);
-        if let Err(error) = audit.emit(Event::ProcessStart {
+        prompt.set_vault(prepared.vault);
+        prepared.approvals.start(prompt);
+        if let Err(error) = prepared.audit.emit(Event::ProcessStart {
             pid,
             command: command.to_owned(),
             cwd: cwd.to_owned(),
         }) {
-            console.close_mutations();
-            ipc.close_authorization();
-            let _ = approvals.shutdown(CancelReason::SupervisorShutdown);
-            self.cleanup_failed_child(&mut child, &*audit);
-            let _ = console.shutdown();
-            let _ = ipc.shutdown();
-            let _ = wrapper_guard.cleanup();
+            prepared.console.close_mutations();
+            prepared.ipc.close_authorization();
+            let _ = prepared
+                .approvals
+                .shutdown(CancelReason::SupervisorShutdown);
+            self.cleanup_failed_child(&mut child, &*prepared.audit);
+            let _ = prepared.console.shutdown();
+            let _ = prepared.ipc.shutdown();
+            let _ = prepared.wrapper_guard.cleanup();
             return Err(error).context("failed to record process.start");
         }
-        if let Err(error) = console.start() {
+
+        let mut started = StartedRun {
+            child,
+            pid,
+            pgid,
+            audit: prepared.audit,
+            approvals: prepared.approvals,
+            console: prepared.console,
+            run_lock: prepared.run_lock,
+            socket_dir: prepared.socket_dir,
+            ipc: prepared.ipc,
+            mcp: prepared.mcp,
+            wrapper_guard: prepared.wrapper_guard,
+        };
+        if let Err(error) = started.console.start() {
             authorization_closed(CancelReason::SupervisorShutdown);
-            return self.finalize_started_failure(
-                &mut child,
-                pid,
-                &*audit,
-                &mut approvals,
-                &mut ipc,
-                &mut console,
-                &mut mcp,
-                &mut wrapper_guard,
+            return Err(self.finalize_started_failure(
+                started,
                 anyhow::Error::from(error).context("failed to start operator console"),
-            );
+            ));
         }
         let ipc_start = if self.fail_ipc_start_for_test {
             Err(std::io::Error::other("injected IPC start failure"))
         } else {
-            ipc.start()
+            started.ipc.start()
         };
         if let Err(error) = ipc_start {
             authorization_closed(CancelReason::SupervisorShutdown);
-            return self.finalize_started_failure(
-                &mut child,
-                pid,
-                &*audit,
-                &mut approvals,
-                &mut ipc,
-                &mut console,
-                &mut mcp,
-                &mut wrapper_guard,
+            return Err(self.finalize_started_failure(
+                started,
                 anyhow::Error::from(error).context("failed to start run control socket"),
-            );
+            ));
         }
+        Ok(started)
+    }
 
-        let mut group_already_drained = false;
-        let root_status = loop {
-            if ipc.kill_requested() {
-                console.close_mutations();
-                ipc.close_authorization();
+    fn wait_for_root_exit<H>(
+        &mut self,
+        started: &mut StartedRun,
+        authorization_closed: &H,
+    ) -> (std::io::Result<ExitStatus>, bool)
+    where
+        H: Fn(CancelReason),
+    {
+        loop {
+            if started.ipc.kill_requested() {
+                started.console.close_mutations();
+                started.ipc.close_authorization();
                 authorization_closed(CancelReason::RunKilled);
-                ipc.cancel_pending(CancelReason::RunKilled);
-                let _ = ipc.shutdown();
-                let _ = approvals.shutdown(CancelReason::RunKilled);
-                group_already_drained = true;
-                break self.terminate_child(&mut child, &*audit);
+                started.ipc.cancel_pending(CancelReason::RunKilled);
+                let _ = started.ipc.shutdown();
+                let _ = started.approvals.shutdown(CancelReason::RunKilled);
+                return (
+                    self.terminate_child(&mut started.child, &*started.audit),
+                    true,
+                );
             }
             let signal = RECEIVED_SIGNAL.swap(0, Ordering::Relaxed);
             if signal != 0 {
-                console.close_mutations();
-                ipc.close_authorization();
+                started.console.close_mutations();
+                started.ipc.close_authorization();
                 authorization_closed(CancelReason::SupervisorShutdown);
-                ipc.cancel_pending(CancelReason::SupervisorShutdown);
-                let _ = audit.emit(Event::ProcessSignal {
+                started.ipc.cancel_pending(CancelReason::SupervisorShutdown);
+                let _ = started.audit.emit(Event::ProcessSignal {
                     signal: signal_name(signal).to_owned(),
                 });
-                let _ = signal_group(pgid, signal);
-                let _ = signal_group(pgid, libc::SIGCONT);
+                let _ = signal_group(started.pgid, signal);
+                let _ = signal_group(started.pgid, libc::SIGCONT);
             }
-            match child.try_wait() {
+            match started.child.try_wait() {
                 Ok(Some(status)) => {
-                    console.close_mutations();
-                    ipc.close_authorization();
+                    started.console.close_mutations();
+                    started.ipc.close_authorization();
                     authorization_closed(CancelReason::RootExited);
-                    ipc.cancel_pending(CancelReason::RootExited);
-                    let _ = approvals.shutdown(CancelReason::RootExited);
-                    break Ok(status);
+                    started.ipc.cancel_pending(CancelReason::RootExited);
+                    let _ = started.approvals.shutdown(CancelReason::RootExited);
+                    return (Ok(status), false);
                 }
                 Ok(None) => std::thread::sleep(Duration::from_millis(20)),
                 Err(error) => {
-                    console.close_mutations();
-                    ipc.close_authorization();
+                    started.console.close_mutations();
+                    started.ipc.close_authorization();
                     authorization_closed(CancelReason::SupervisorShutdown);
-                    let _ = approvals.shutdown(CancelReason::SupervisorShutdown);
-                    self.cleanup_failed_child(&mut child, &*audit);
-                    break Err(error);
+                    let _ = started.approvals.shutdown(CancelReason::SupervisorShutdown);
+                    self.cleanup_failed_child(&mut started.child, &*started.audit);
+                    return (Err(error), false);
                 }
             }
-        };
+        }
+    }
 
+    /// Tears down a completed or killed run in the exact order documented in
+    /// `docs/GUARANTEES.md`:
+    /// 1. Drain the original process group (unless already drained by Kill).
+    /// 2. Shut down the IPC control socket and remove any short socket directory.
+    /// 3. Shut down the MCP proxy.
+    /// 4. Remove the per-run wrapper directory.
+    /// 5. Emit `process.exit` as the final durable audit event.
+    /// 6. Shut down the operator console listener.
+    ///
+    /// Every independent leg is attempted even if an earlier leg fails; the
+    /// first error encountered is returned after all legs finish.
+    fn shutdown_run(
+        &mut self,
+        mut started: StartedRun,
+        root_status: std::io::Result<ExitStatus>,
+        group_already_drained: bool,
+    ) -> Result<ExitStatus> {
         let mut cleanup_error = None;
         let status = match root_status {
             Ok(status) => {
                 if !group_already_drained {
                     capture_error(
                         &mut cleanup_error,
-                        drain_process_group(pgid, &*audit),
+                        drain_process_group(started.pgid, &*started.audit),
                         "failed to clean original process group",
                     );
                 }
@@ -503,17 +560,17 @@ impl Supervisor {
         self.process_group = None;
         capture_error(
             &mut cleanup_error,
-            ipc.shutdown(),
+            started.ipc.shutdown(),
             "failed to shut down run control socket",
         );
-        if let Some(dir) = &socket_dir {
+        if let Some(dir) = &started.socket_dir {
             capture_error(
                 &mut cleanup_error,
                 dir.cleanup(),
                 "failed to remove socket directory",
             );
         }
-        if let Some(proxy) = mcp.as_mut() {
+        if let Some(proxy) = started.mcp.as_mut() {
             capture_error(
                 &mut cleanup_error,
                 proxy.shutdown(),
@@ -522,13 +579,13 @@ impl Supervisor {
         }
         capture_error(
             &mut cleanup_error,
-            wrapper_guard.cleanup(),
+            started.wrapper_guard.cleanup(),
             "failed to remove per-run wrappers",
         );
         capture_error(
             &mut cleanup_error,
-            audit.emit(Event::ProcessExit {
-                pid,
+            started.audit.emit(Event::ProcessExit {
+                pid: started.pid,
                 status: if status.code().is_some() {
                     "exited".to_owned()
                 } else {
@@ -540,9 +597,10 @@ impl Supervisor {
         );
         capture_error(
             &mut cleanup_error,
-            console.shutdown(),
+            started.console.shutdown(),
             "failed to shut down operator console",
         );
+        started.run_lock.release();
 
         if let Some(error) = cleanup_error {
             Err(error)
@@ -551,26 +609,18 @@ impl Supervisor {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn finalize_started_failure(
         &mut self,
-        child: &mut Child,
-        pid: u32,
-        audit: &dyn EventSink,
-        approvals: &mut ApprovalCoordinator,
-        ipc: &mut IpcServer,
-        console: &mut OperatorServer,
-        mcp: &mut Option<McpProxyServer>,
-        wrapper_guard: &mut WrapperGuard,
+        mut started: StartedRun,
         mut primary: anyhow::Error,
-    ) -> Result<ExitStatus> {
-        console.close_mutations();
-        ipc.close_authorization();
-        ipc.cancel_pending(CancelReason::SupervisorShutdown);
-        if let Err(error) = approvals.shutdown(CancelReason::SupervisorShutdown) {
+    ) -> anyhow::Error {
+        started.console.close_mutations();
+        started.ipc.close_authorization();
+        started.ipc.cancel_pending(CancelReason::SupervisorShutdown);
+        if let Err(error) = started.approvals.shutdown(CancelReason::SupervisorShutdown) {
             primary = primary.context(format!("failed to shut down approvals: {error}"));
         }
-        let status = match self.terminate_child(child, audit) {
+        let status = match self.terminate_child(&mut started.child, &*started.audit) {
             Ok(status) => status,
             Err(error) => {
                 primary = primary.context(format!("failed to clean supervised process: {error}"));
@@ -578,22 +628,22 @@ impl Supervisor {
             }
         };
         self.process_group = None;
-        if let Err(error) = ipc.shutdown() {
+        if let Err(error) = started.ipc.shutdown() {
             primary = primary.context(format!("failed to shut down run control socket: {error}"));
         }
-        if let Some(proxy) = mcp.as_mut() {
+        if let Some(proxy) = started.mcp.as_mut() {
             if let Err(error) = proxy.shutdown() {
                 primary = primary.context(format!("failed to shut down MCP proxy: {error}"));
             }
         }
-        if let Err(error) = wrapper_guard.cleanup() {
+        if let Err(error) = started.wrapper_guard.cleanup() {
             primary = primary.context(format!("failed to remove per-run wrappers: {error}"));
         }
-        if let Err(error) = console.shutdown() {
+        if let Err(error) = started.console.shutdown() {
             primary = primary.context(format!("failed to shut down operator console: {error}"));
         }
-        if let Err(error) = audit.emit(Event::ProcessExit {
-            pid,
+        if let Err(error) = started.audit.emit(Event::ProcessExit {
+            pid: started.pid,
             status: if status.code().is_some() {
                 "exited".to_owned()
             } else {
@@ -603,7 +653,7 @@ impl Supervisor {
         }) {
             primary = primary.context(format!("failed to record process.exit: {error}"));
         }
-        Err(primary)
+        primary
     }
 
     fn cleanup_failed_child(&mut self, child: &mut Child, events: &dyn EventSink) {
@@ -676,6 +726,109 @@ impl Supervisor {
             })
         }
     }
+}
+
+struct PreparedRun {
+    vault: Option<Arc<SecretVault>>,
+    audit: Arc<dyn EventSink>,
+    approvals: ApprovalCoordinator,
+    console: OperatorServer,
+    run_lock: RunLock,
+    socket_dir: Option<SocketDirectory>,
+    token: String,
+    ipc: IpcServer,
+    mcp: Option<McpProxyServer>,
+    wrapper_guard: WrapperGuard,
+    child_command: Command,
+}
+
+struct StartedRun {
+    child: Child,
+    pid: u32,
+    pgid: libc::pid_t,
+    audit: Arc<dyn EventSink>,
+    approvals: ApprovalCoordinator,
+    console: OperatorServer,
+    run_lock: RunLock,
+    socket_dir: Option<SocketDirectory>,
+    ipc: IpcServer,
+    mcp: Option<McpProxyServer>,
+    wrapper_guard: WrapperGuard,
+}
+
+fn build_enforcement_manifest(policy: &PolicyEngine) -> EnforcementManifest {
+    let mut enforcement = EnforcementManifest::default();
+    if let Some(config) = policy.config() {
+        enforcement.audit.scope =
+            "events emitted by LegIrons; loaded secret values of at least 8 bytes are redacted";
+        enforcement.mcp_http_proxy = Some(EnforcementCapability {
+            level: EnforcementLevel::Cooperative,
+            mechanism: "loopback_http_proxy",
+            scope: "MCP traffic routed through LEGIRON_MCP_URL",
+        });
+        if !config.secrets.is_empty() {
+            enforcement.credential_broker = Some(EnforcementCapability {
+                level: EnforcementLevel::Enforced,
+                mechanism: "supervisor_env_scrub_inject",
+                scope: "configured environment variables marked for scrubbing; no filesystem or same-UID process isolation",
+            });
+        }
+    }
+    enforcement
+}
+
+fn create_socket_path(run_dir: &Path) -> Result<(Option<SocketDirectory>, PathBuf)> {
+    let default_socket_path = run_dir.join("control.sock");
+    let address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    let socket_dir = if default_socket_path.as_os_str().as_bytes().len() >= address.sun_path.len() {
+        Some(SocketDirectory::create().context("failed to create short socket directory")?)
+    } else {
+        None
+    };
+    let socket_path = socket_dir
+        .as_ref()
+        .map_or(default_socket_path, |dir| dir.path.join("control.sock"));
+    Ok((socket_dir, socket_path))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_child_command(
+    command: &str,
+    args: &[String],
+    cwd: &str,
+    child_path: &std::ffi::OsStr,
+    vault: Option<&SecretVault>,
+    mcp: Option<&McpProxyServer>,
+    socket_path: &Path,
+    token: &str,
+) -> Command {
+    let mut child_command = Command::new(command);
+    child_command
+        .args(args)
+        .current_dir(cwd)
+        .stdin(Stdio::inherit())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit())
+        .env("PATH", child_path);
+    for (key, _) in std::env::vars_os() {
+        if key.to_string_lossy().starts_with("LEGIRON_") {
+            child_command.env_remove(key);
+        }
+    }
+    if let Some(vault) = vault {
+        vault.scrub_child_command(&mut child_command);
+    }
+    if let Some(proxy) = mcp {
+        child_command
+            .env("LEGIRON_MCP_URL", proxy.url())
+            .env("LEGIRON_MCP_TOKEN", proxy.token());
+    }
+    child_command
+        .env("LEGIRON_CONTROL_SOCKET", socket_path)
+        .env("LEGIRON_RUN_TOKEN", token);
+    use std::os::unix::process::CommandExt;
+    child_command.process_group(0);
+    child_command
 }
 
 fn validate_resolver_setup(policy: &PolicyEngine, executable: &Path) -> Result<()> {

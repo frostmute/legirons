@@ -632,7 +632,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "legirons"
+name = "legiron"
 version = "0.1.0"
 dependencies = [
  "anyhow",

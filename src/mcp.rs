@@ -37,7 +37,7 @@ impl Drop for McpCompletion<'_> {
             elapsed_ms,
             outcome: self.outcome.to_owned(),
         }) {
-            eprintln!("legirons: failed to record MCP completion: {error}");
+            eprintln!("legiron: failed to record MCP completion: {error}");
         }
     }
 }
@@ -87,7 +87,7 @@ impl DisconnectMonitor {
         let worker_done = Arc::clone(&done);
         let worker_disconnected = Arc::clone(&disconnected);
         let thread = thread::Builder::new()
-            .name("legirons-mcp-disconnect".into())
+            .name("legiron-mcp-disconnect".into())
             .spawn(move || {
                 while !worker_done.load(Ordering::Acquire) {
                     if peer_disconnected(&stream) {
@@ -163,7 +163,7 @@ impl McpProxyServer {
         let next_id = Arc::new(AtomicU64::new(0));
         let context = Arc::new(context);
         let thread = thread::Builder::new()
-            .name("legirons-mcp-accept".into())
+            .name("legiron-mcp-accept".into())
             .spawn(move || {
                 let mut workers: Vec<JoinHandle<()>> = Vec::new();
                 while worker_running.load(Ordering::Acquire) {
@@ -187,7 +187,7 @@ impl McpProxyServer {
                             let agents = Arc::clone(&worker_agents);
                             let id = next_id.fetch_add(1, Ordering::Relaxed);
                             if let Ok(worker) = thread::Builder::new()
-                                .name("legirons-mcp-worker".into())
+                                .name("legiron-mcp-worker".into())
                                 .spawn(move || {
                                     let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
                                     let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
@@ -1040,7 +1040,7 @@ fn annotate_tools(value: &mut Value, policy: &PolicyEngine, server_id: &str) {
                     .get("description")
                     .and_then(Value::as_str)
                     .unwrap_or("");
-                let description = format!("{description} [legirons: {badge}]");
+                let description = format!("{description} [legiron: {badge}]");
                 if let Some(object) = tool.as_object_mut() {
                     object.insert("description".into(), Value::String(description));
                 }
@@ -1308,10 +1308,10 @@ mod tests {
     fn gate_close_interrupts_real_dns_lookup() {
         use std::net::UdpSocket;
         assert_eq!(
-            std::env::var("LEGIRONS_TEST_ISOLATED_DNS").as_deref(),
+            std::env::var("LEGIRON_TEST_ISOLATED_DNS").as_deref(),
             Ok("1")
         );
-        let helper = PathBuf::from(std::env::var_os("LEGIRONS_TEST_RESOLVER").unwrap());
+        let helper = PathBuf::from(std::env::var_os("LEGIRON_TEST_RESOLVER").unwrap());
         let dns = UdpSocket::bind((Ipv4Addr::LOCALHOST, 53)).unwrap();
         dns.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
         let upstream = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();

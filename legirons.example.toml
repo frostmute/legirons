@@ -1,4 +1,4 @@
-# Legirons Milestone 4.5 Policy & MCP Broker Configuration
+# LegIrons Policy & MCP Broker Configuration
 # Fail-closed by default: unknown MCP servers are denied, and unmatched tools
 # fall back to each server's `default_decision`.
 

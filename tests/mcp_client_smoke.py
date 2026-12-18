@@ -49,8 +49,8 @@ class Upstream(http.server.BaseHTTPRequestHandler):
 
 
 async def run_client():
-    url = os.environ["MA_MCP_URL"] + "/local"
-    headers = {"Authorization": "Bearer " + os.environ["MA_MCP_TOKEN"]}
+    url = os.environ["LEGIRON_MCP_URL"] + "/local"
+    headers = {"Authorization": "Bearer " + os.environ["LEGIRON_MCP_TOKEN"]}
     async with httpx.AsyncClient(headers=headers, timeout=10) as http_client:
         async with streamable_http_client(url, http_client=http_client) as (read, write, _):
             async with ClientSession(read, write) as session:
@@ -66,7 +66,7 @@ def main():
         asyncio.run(run_client())
         return
     binary = Path(sys.argv[1]).resolve()
-    with tempfile.TemporaryDirectory(prefix="legirons-mcp-smoke-") as root:
+    with tempfile.TemporaryDirectory(prefix="legiron-mcp-smoke-") as root:
         with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Upstream) as upstream:
             thread = threading.Thread(target=upstream.serve_forever, daemon=True)
             thread.start()
@@ -77,7 +77,8 @@ def main():
                     f'url = "http://127.0.0.1:{upstream.server_port}/mcp"\n'
                     'default_decision = "allow"\n', encoding="utf-8"
                 )
-                env = dict(os.environ, HOME=root)
+                env = {k: v for k, v in os.environ.items() if k != "XDG_STATE_HOME"}
+                env["HOME"] = root
                 subprocess.run(
                     [str(binary), "run", "--policy", str(policy), sys.executable, __file__, "--client"],
                     env=env, check=True, timeout=30,

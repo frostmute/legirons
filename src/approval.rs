@@ -1056,7 +1056,7 @@ impl TtyApprovalPrompt {
             Some(vault) => vault.redact(text),
             None => text.to_owned(),
         };
-        writeln!(tty, "\nLEGIRONS APPROVAL")?;
+        writeln!(tty, "\nLEGIRON APPROVAL")?;
         match request.display_target.as_ref().unwrap_or(&request.target) {
             ActionTarget::Cli { argv, cwd, .. } => {
                 writeln!(tty, "  {}", redact(&argv.join(" ")))?;

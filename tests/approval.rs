@@ -1,12 +1,12 @@
 #![cfg(unix)]
 
-use legirons::approval::{
+use legiron::approval::{
     ApprovalConfig, ApprovalCoordinator, ApprovalPrompt, ApprovalRequest, ApprovalState,
     CancelReason, OperatorDecision,
 };
-use legirons::events::{Event, EventSink, EventWriter};
-use legirons::ipc::{connect_and_request, IpcServer};
-use legirons::policy::{Action, Decision, PolicyEngine};
+use legiron::events::{Event, EventSink, EventWriter};
+use legiron::ipc::{connect_and_request, IpcServer};
+use legiron::policy::{Action, Decision, PolicyEngine};
 use serde_json::Value;
 use std::collections::HashSet;
 use std::fs::{self, File};
@@ -24,8 +24,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
-fn ma_binary() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_ma"))
+fn legiron_binary() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_legiron"))
 }
 
 fn action(operation: &str, suffix: &str) -> Action {
@@ -259,7 +259,7 @@ fn push_requires_approval_without_broadening_git_parsing() {
         vec!["git", "-c", "color.ui=false", "push"],
     ] {
         let strings: Vec<_> = argv.into_iter().map(str::to_owned).collect();
-        let operation = legirons::policy::git_operation(&strings);
+        let operation = legiron::policy::git_operation(&strings);
         let decision = policy.evaluate(&Action {
             tool: "git".to_owned(),
             operation,
@@ -493,7 +493,7 @@ fn supervisor_root_exit_cancels_pending_approval_before_cleanup() {
     let run_for_thread = run.clone();
     let supervisor = thread::spawn(move || {
         let mut supervisor =
-            legirons::supervisor::Supervisor::new("root-exit-run".to_owned(), run_for_thread);
+            legiron::supervisor::Supervisor::new("root-exit-run".to_owned(), run_for_thread);
         supervisor.run_with_approval(
             "sh",
             &[
@@ -501,9 +501,9 @@ fn supervisor_root_exit_cancels_pending_approval_before_cleanup() {
                 concat!(
                     "python3 -c 'import json,os,socket; ",
                     "s=socket.socket(socket.AF_UNIX); ",
-                    "s.connect(os.environ[\"LEGIRONS_CONTROL_SOCKET\"]); ",
+                    "s.connect(os.environ[\"LEGIRON_CONTROL_SOCKET\"]); ",
                     "r={\"tool\":\"git\",\"argv\":[\"git\",\"push\"],\"cwd\":\"/tmp\",",
-                    "\"token\":os.environ[\"LEGIRONS_RUN_TOKEN\"]}; ",
+                    "\"token\":os.environ[\"LEGIRON_RUN_TOKEN\"]}; ",
                     "s.sendall((json.dumps(r)+\"\\n\").encode()); s.recv(4096)' ",
                     "& sleep 0.2"
                 )
@@ -548,7 +548,7 @@ fn root_exit_closes_authorization_gate_before_approved_handler_can_allow() {
     let run_for_thread = run.clone();
     let supervisor = thread::spawn(move || {
         let mut supervisor =
-            legirons::supervisor::Supervisor::new("root-gate-run".to_owned(), run_for_thread);
+            legiron::supervisor::Supervisor::new("root-gate-run".to_owned(), run_for_thread);
         supervisor.run_with_approval_audit_and_lifecycle(
             "sh",
             &[
@@ -556,9 +556,9 @@ fn root_exit_closes_authorization_gate_before_approved_handler_can_allow() {
                 concat!(
                     "python3 -c 'import json,os,socket; ",
                     "s=socket.socket(socket.AF_UNIX); ",
-                    "s.connect(os.environ[\"LEGIRONS_CONTROL_SOCKET\"]); ",
+                    "s.connect(os.environ[\"LEGIRON_CONTROL_SOCKET\"]); ",
                     "r={\"tool\":\"git\",\"argv\":[\"git\",\"push\"],\"cwd\":\"/tmp\",",
-                    "\"token\":os.environ[\"LEGIRONS_RUN_TOKEN\"]}; ",
+                    "\"token\":os.environ[\"LEGIRON_RUN_TOKEN\"]}; ",
                     "s.sendall((json.dumps(r)+\"\\n\").encode()); s.recv(4096)' ",
                     "& sleep 0.2"
                 )
@@ -1062,7 +1062,7 @@ fn cancelled_audit_failure_on_kill_or_terminal_error_still_cleans_stopped_group(
         let started = Instant::now();
         let supervisor = thread::spawn(move || {
             let mut supervisor =
-                legirons::supervisor::Supervisor::new("cancel-failure".to_owned(), run_for_thread);
+                legiron::supervisor::Supervisor::new("cancel-failure".to_owned(), run_for_thread);
             let result = supervisor.run_with_approval_and_audit(
                 "sh",
                 &[
@@ -1070,9 +1070,9 @@ fn cancelled_audit_failure_on_kill_or_terminal_error_still_cleans_stopped_group(
                     concat!(
                         "python3 -c 'import json,os,socket; ",
                         "s=socket.socket(socket.AF_UNIX); ",
-                        "s.connect(os.environ[\"LEGIRONS_CONTROL_SOCKET\"]); ",
+                        "s.connect(os.environ[\"LEGIRON_CONTROL_SOCKET\"]); ",
                         "r={\"tool\":\"git\",\"argv\":[\"git\",\"push\"],\"cwd\":\"/tmp\",",
-                        "\"token\":os.environ[\"LEGIRONS_RUN_TOKEN\"]}; ",
+                        "\"token\":os.environ[\"LEGIRON_RUN_TOKEN\"]}; ",
                         "s.sendall((json.dumps(r)+\"\\n\").encode()); s.recv(4096)'; ",
                         "sleep 30"
                     )
@@ -1150,13 +1150,13 @@ fn approved_wrapper_executes_bound_executable_argv_and_cwd() {
         socket.clone(),
         fs::canonicalize(&git).unwrap(),
     );
-    let mut command = Command::new(ma_binary());
+    let mut command = Command::new(legiron_binary());
     command
         .arg0("git")
         .args(["push", "origin", "main"])
         .current_dir(&cwd)
-        .env("LEGIRONS_CONTROL_SOCKET", &socket)
-        .env("LEGIRONS_RUN_TOKEN", "token")
+        .env("LEGIRON_CONTROL_SOCKET", &socket)
+        .env("LEGIRON_RUN_TOKEN", "token")
         .env("PATH", prepend_path(&bin));
     let child = thread::spawn(move || command.output().unwrap());
     let requested = control.active.recv_timeout(Duration::from_secs(1)).unwrap();
@@ -1270,13 +1270,13 @@ fn wrapper_rejects_mismatched_authorized_executable_argv_or_cwd() {
             stream.write_all(response.as_bytes()).unwrap();
             stream.write_all(b"\n").unwrap();
         });
-        let output = Command::new(ma_binary())
+        let output = Command::new(legiron_binary())
             .arg0("git")
             .args(["push", "origin", "main"])
             .current_dir(&cwd)
             .env("PATH", prepend_path(&bin))
-            .env("LEGIRONS_CONTROL_SOCKET", &socket)
-            .env("LEGIRONS_RUN_TOKEN", "token")
+            .env("LEGIRON_CONTROL_SOCKET", &socket)
+            .env("LEGIRON_RUN_TOKEN", "token")
             .output()
             .unwrap();
         responder.join().unwrap();
@@ -1291,7 +1291,7 @@ fn wrapper_rejects_mismatched_authorized_executable_argv_or_cwd() {
     }
 }
 fn real_git() -> PathBuf {
-    legirons::wrappers::discover_real_binary("git").expect("git is required")
+    legiron::wrappers::discover_real_binary("git").expect("git is required")
 }
 
 fn run_git(cwd: &Path, args: &[&str]) -> String {
@@ -1317,8 +1317,8 @@ fn approved_wrapper_pushes_to_a_local_real_git_remote() {
     fs::create_dir(&run).unwrap();
     fs::create_dir(&repo).unwrap();
     run_git(&repo, &["init", "-q", "-b", "main"]);
-    run_git(&repo, &["config", "user.email", "legirons@example.invalid"]);
-    run_git(&repo, &["config", "user.name", "Legirons Test"]);
+    run_git(&repo, &["config", "user.email", "legiron@example.invalid"]);
+    run_git(&repo, &["config", "user.name", "LegIrons Test"]);
     fs::write(repo.join("tracked.txt"), "approved\n").unwrap();
     run_git(&repo, &["add", "tracked.txt"]);
     run_git(&repo, &["commit", "-qm", "approved"]);
@@ -1343,13 +1343,13 @@ fn approved_wrapper_pushes_to_a_local_real_git_remote() {
         socket.clone(),
         real_git(),
     );
-    let mut command = Command::new(ma_binary());
+    let mut command = Command::new(legiron_binary());
     command
         .arg0("git")
         .args(["push", "origin", "main"])
         .current_dir(&repo)
-        .env("LEGIRONS_CONTROL_SOCKET", &socket)
-        .env("LEGIRONS_RUN_TOKEN", "token");
+        .env("LEGIRON_CONTROL_SOCKET", &socket)
+        .env("LEGIRON_RUN_TOKEN", "token");
     let child = thread::spawn(move || command.output().unwrap());
     control.active.recv_timeout(Duration::from_secs(1)).unwrap();
     control
@@ -1385,7 +1385,7 @@ struct PtyChild {
     master: File,
 }
 
-fn spawn_pty_ma(home: &Path, cwd: &Path, path: &std::ffi::OsStr, script: &str) -> PtyChild {
+fn spawn_pty_legiron(home: &Path, cwd: &Path, path: &std::ffi::OsStr, script: &str) -> PtyChild {
     let mut master = -1;
     let mut slave = -1;
     assert_eq!(
@@ -1404,9 +1404,10 @@ fn spawn_pty_ma(home: &Path, cwd: &Path, path: &std::ffi::OsStr, script: &str) -
     let stdout_fd = unsafe { libc::dup(slave) };
     let stderr_fd = unsafe { libc::dup(slave) };
     assert!(stdin_fd >= 0 && stdout_fd >= 0 && stderr_fd >= 0);
-    let mut command = Command::new(ma_binary());
+    let mut command = Command::new(legiron_binary());
     command
         .env("HOME", home)
+        .env_remove("XDG_STATE_HOME")
         .env("PATH", path)
         .current_dir(cwd)
         .args(["run", "sh", "-c", script])
@@ -1469,7 +1470,7 @@ fn prepend_path(dir: &Path) -> std::ffi::OsString {
 }
 
 fn run_directories(home: &Path) -> HashSet<PathBuf> {
-    fs::read_dir(home.join(".ma/runs"))
+    fs::read_dir(home.join(".local/state/legiron/runs"))
         .into_iter()
         .flatten()
         .map(|entry| entry.unwrap().path())
@@ -1500,14 +1501,14 @@ fn pty_prompt_reads_direct_tty_and_kill_uses_supervisor_termination() {
         &format!("#!/bin/sh\ntouch '{}'\n", real_git_marker.display()),
     );
     let path = prepend_path(&bin);
-    let mut denied = spawn_pty_ma(&home, temp.path(), &path, "git push origin main");
-    wait_for_pty(&mut denied.master, "LEGIRONS APPROVAL");
+    let mut denied = spawn_pty_legiron(&home, temp.path(), &path, "git push origin main");
+    wait_for_pty(&mut denied.master, "LEGIRON APPROVAL");
     denied.master.write_all(b"d\n").unwrap();
     let status = wait_child(&mut denied.child, Duration::from_secs(5));
     assert_eq!(status.code(), Some(1));
     assert!(!real_git_marker.exists(), "denied push reached real Git");
-    let mut approved = spawn_pty_ma(&home, temp.path(), &path, "git push origin main");
-    wait_for_pty(&mut approved.master, "LEGIRONS APPROVAL");
+    let mut approved = spawn_pty_legiron(&home, temp.path(), &path, "git push origin main");
+    wait_for_pty(&mut approved.master, "LEGIRON APPROVAL");
     approved.master.write_all(b"a\n").unwrap();
     let status = wait_child(&mut approved.child, Duration::from_secs(5));
     assert!(status.success());
@@ -1518,8 +1519,8 @@ fn pty_prompt_reads_direct_tty_and_kill_uses_supervisor_termination() {
     fs::remove_file(&real_git_marker).unwrap();
     let before_kill = run_directories(&home);
 
-    let mut killed = spawn_pty_ma(&home, temp.path(), &path, "git push origin main; sleep 30");
-    wait_for_pty(&mut killed.master, "LEGIRONS APPROVAL");
+    let mut killed = spawn_pty_legiron(&home, temp.path(), &path, "git push origin main; sleep 30");
+    wait_for_pty(&mut killed.master, "LEGIRON APPROVAL");
     killed.master.write_all(b"k\n").unwrap();
     let status = wait_child(&mut killed.child, Duration::from_secs(5));
     assert!(
@@ -1572,9 +1573,9 @@ fn pty_prebuffer_and_non_exact_lines_cannot_approve() {
         &format!("#!/bin/sh\ntouch '{}'\n", marker.display()),
     );
     let path = prepend_path(&bin);
-    let mut child = spawn_pty_ma(&home, temp.path(), &path, "git push origin main");
+    let mut child = spawn_pty_legiron(&home, temp.path(), &path, "git push origin main");
     child.master.write_all(b"a\n").unwrap();
-    wait_for_pty(&mut child.master, "LEGIRONS APPROVAL");
+    wait_for_pty(&mut child.master, "LEGIRON APPROVAL");
     thread::sleep(Duration::from_millis(150));
     assert!(!marker.exists(), "prebuffered approval reached real Git");
     assert!(child.child.try_wait().unwrap().is_none());
@@ -1608,8 +1609,8 @@ fn pty_competing_reader_cannot_consume_operator_decision() {
         "(if IFS= read -r line; then printf '%s' \"$line\" > '{}'; fi) & git push origin main",
         stolen.display()
     );
-    let mut child = spawn_pty_ma(&home, temp.path(), &path, &script);
-    wait_for_pty(&mut child.master, "LEGIRONS APPROVAL");
+    let mut child = spawn_pty_legiron(&home, temp.path(), &path, &script);
+    wait_for_pty(&mut child.master, "LEGIRON APPROVAL");
     child.master.write_all(b"d\n").unwrap();
     let status = wait_child(&mut child.child, Duration::from_secs(5));
     assert_eq!(status.code(), Some(1));

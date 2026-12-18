@@ -1,8 +1,8 @@
 #![cfg(unix)]
 
-use legirons::events::{EnforcementManifest, Event, EventWriter, RunMetadata};
-use legirons::ipc::{connect_and_request, IpcServer};
-use legirons::wrappers;
+use legiron::events::{EnforcementManifest, Event, EventWriter, RunMetadata};
+use legiron::ipc::{connect_and_request, IpcServer};
+use legiron::wrappers;
 use serde_json::Value;
 use std::fs;
 use std::os::unix::fs::{symlink, FileTypeExt, MetadataExt};
@@ -11,8 +11,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use tempfile::TempDir;
 
-fn ma_binary() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_ma"))
+fn legiron_binary() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_legiron"))
 }
 
 fn metadata(run_id: &str) -> RunMetadata {
@@ -27,7 +27,7 @@ fn metadata(run_id: &str) -> RunMetadata {
 }
 
 fn only_run(home: &Path) -> PathBuf {
-    let runs: Vec<_> = fs::read_dir(home.join(".ma/runs"))
+    let runs: Vec<_> = fs::read_dir(home.join(".local/state/legiron/runs"))
         .unwrap()
         .map(|entry| entry.unwrap().path())
         .collect();
@@ -49,12 +49,13 @@ fn manifest_private_modes_minimal_environment_and_token_absence() {
     let home = temp.path().join("home");
     let env_result = temp.path().join("environment-ok");
     fs::create_dir(&home).unwrap();
-    let mut command = Command::new(ma_binary());
+    let mut command = Command::new(legiron_binary());
     command
         .env("HOME", &home)
+        .env_remove("XDG_STATE_HOME")
         .env("M25_ENV_RESULT", &env_result)
-        .env("LEGIRONS_RUN_ID", "stale")
-        .env("LEGIRONS_STALE", "stale")
+        .env("LEGIRON_RUN_ID", "stale")
+        .env("LEGIRON_STALE", "stale")
         .current_dir(temp.path())
         .arg("run")
         .arg(std::env::current_exe().unwrap())
@@ -104,9 +105,9 @@ fn manifest_private_modes_minimal_environment_and_token_absence() {
         "members remaining in the original process group"
     );
     assert!(!metadata_text.contains("token"));
-    assert!(!metadata_text.contains("LEGIRONS_"));
+    assert!(!metadata_text.contains("LEGIRON_"));
     assert!(!events_text.contains("token"));
-    assert!(!events_text.contains("LEGIRONS_"));
+    assert!(!events_text.contains("LEGIRON_"));
     assert!(!run.join("control.sock").exists());
     assert!(!run.join("wrappers").exists());
 }
@@ -294,7 +295,7 @@ fn minimal_environment_helper() {
         Some(path) => PathBuf::from(path),
         None => return,
     };
-    let socket = PathBuf::from(std::env::var_os("LEGIRONS_CONTROL_SOCKET").unwrap());
+    let socket = PathBuf::from(std::env::var_os("LEGIRON_CONTROL_SOCKET").unwrap());
     assert_eq!(fs::metadata(&socket).unwrap().mode() & 0o777, 0o600);
     assert_eq!(
         fs::metadata(socket.parent().unwrap()).unwrap().mode() & 0o777,
@@ -304,8 +305,8 @@ fn minimal_environment_helper() {
         .next()
         .unwrap();
     assert_eq!(fs::metadata(wrapper_dir).unwrap().mode() & 0o777, 0o700);
-    assert!(std::env::var_os("LEGIRONS_RUN_TOKEN").is_some());
-    assert!(std::env::var_os("LEGIRONS_RUN_ID").is_none());
-    assert!(std::env::var_os("LEGIRONS_STALE").is_none());
+    assert!(std::env::var_os("LEGIRON_RUN_TOKEN").is_some());
+    assert!(std::env::var_os("LEGIRON_RUN_ID").is_none());
+    assert!(std::env::var_os("LEGIRON_STALE").is_none());
     fs::write(result, b"ok").unwrap();
 }
