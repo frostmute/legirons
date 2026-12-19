@@ -10,130 +10,159 @@
   <script src="app.js" defer></script>
 </head>
 <body>
+  <div class="backdrop" aria-hidden="true"></div>
+
   <header class="masthead">
-    <div>
-      <p class="eyebrow">Local operator console</p>
-      <h1>LEGIRONS</h1>
-    </div>
-    <div id="connection" class="connection connection--loading" role="status" aria-live="polite">
-      <span class="connection__dot" aria-hidden="true"></span>
-      <span id="connection-label">Connecting</span>
+    <div class="masthead__bar">
+      <div class="brand">
+        <span class="brand__mark" aria-hidden="true">
+          <span class="brand__ring brand__ring--left"></span>
+          <span class="brand__ring brand__ring--right"></span>
+          <span class="brand__bridge"></span>
+        </span>
+        <div class="brand__copy">
+          <h1>LEGIRONS</h1>
+          <p class="eyebrow">Local operator console &middot; loopback only</p>
+        </div>
+      </div>
+
+      <div class="masthead__status">
+        <span class="scope-pill">Scope, not marketing</span>
+        <div id="connection" class="connection connection--loading" role="status" aria-live="polite">
+          <span class="connection__dot" aria-hidden="true"></span>
+          <span id="connection-label">Connecting</span>
+        </div>
+      </div>
     </div>
   </header>
 
-  <main>
-    <section class="panel run-panel" aria-labelledby="run-heading">
-      <div class="section-heading">
-        <div>
-          <p class="section-index">01</p>
-          <h2 id="run-heading">Run</h2>
-        </div>
-        <span id="run-status" class="run-status">Unknown</span>
+  <main class="shell">
+    <div class="cockpit">
+      <div class="cockpit__main">
+        <section class="panel run-panel" aria-labelledby="run-heading">
+          <div class="chrome">
+            <div class="chrome__left">
+              <span class="chrome__index">01</span>
+              <h2 id="run-heading">Supervised Run</h2>
+            </div>
+            <span id="run-status" class="status-pill" data-kind="unknown">Unknown</span>
+          </div>
+
+          <dl class="meta-grid">
+            <div class="meta-card meta-card--wide">
+              <dt>Command</dt>
+              <dd id="run-command" class="mono-strong">Unavailable</dd>
+            </div>
+            <div class="meta-card">
+              <dt>PID</dt>
+              <dd id="run-pid" class="tabular">—</dd>
+            </div>
+            <div class="meta-card">
+              <dt>Elapsed</dt>
+              <dd id="run-elapsed" class="tabular">—</dd>
+            </div>
+            <div class="meta-card">
+              <dt>Audit writer</dt>
+              <dd id="audit-health" role="status" aria-live="polite">Unknown</dd>
+            </div>
+            <div class="meta-card">
+              <dt>Run ID</dt>
+              <dd id="run-id" class="dim-value">Unavailable</dd>
+            </div>
+            <div class="meta-card meta-card--wide">
+              <dt>Working directory</dt>
+              <dd id="run-cwd">Unavailable</dd>
+            </div>
+          </dl>
+        </section>
+
+        <section class="panel activity-panel" aria-labelledby="activity-heading">
+          <div class="chrome">
+            <div class="chrome__left">
+              <span class="chrome__index">02</span>
+              <h2 id="activity-heading">Causal Activity</h2>
+              <span class="chrome__hint">newest first &middot; events.jsonl</span>
+            </div>
+            <span id="activity-count" class="count-pill">0 events</span>
+          </div>
+
+          <ol id="activity" class="activity" aria-live="polite" aria-relevant="additions text">
+            <li class="empty-state">No activity received yet.</li>
+          </ol>
+        </section>
       </div>
-      <dl class="run-grid">
-        <div class="run-command">
-          <dt>Command</dt>
-          <dd id="run-command">Unavailable</dd>
+
+      <aside id="approval-panel" class="panel approval-panel" aria-labelledby="approval-heading">
+        <div class="chrome">
+          <div class="chrome__left">
+            <span class="chrome__index">03</span>
+            <h2 id="approval-heading">Approval Gate</h2>
+          </div>
+          <span id="approval-ttl" class="ttl-pill tabular">IDLE</span>
         </div>
-        <div>
-          <dt>PID</dt>
-          <dd id="run-pid">—</dd>
+
+        <div class="approval-body">
+          <div class="approval-state-row">
+            <span class="approval-state-label">Gate state</span>
+            <span id="approval-state" class="approval-state">None pending</span>
+          </div>
+
+          <div id="approval-empty" class="approval-empty">
+            <p class="approval-empty__title">No pending approval.</p>
+            <p class="approval-empty__copy">The console never creates authority; it can only resolve the run's single active request or terminate the original process group.</p>
+          </div>
+
+          <div id="approval-request" class="approval-request" hidden>
+            <p class="approval-alert">One-shot approval required</p>
+            <dl class="approval-details">
+              <div>
+                <dt id="approval-argv-label">Exact argv</dt>
+                <dd><code id="approval-argv"></code></dd>
+              </div>
+              <div>
+                <dt id="approval-cwd-label">Working directory</dt>
+                <dd><code id="approval-cwd"></code></dd>
+              </div>
+              <div>
+                <dt>Rule</dt>
+                <dd><code id="approval-rule"></code></dd>
+              </div>
+              <div>
+                <dt>Reason</dt>
+                <dd id="approval-reason"></dd>
+              </div>
+              <div>
+                <dt>Approval ID</dt>
+                <dd><code id="approval-id"></code></dd>
+              </div>
+            </dl>
+          </div>
+
+          <div class="approval-actions">
+            <button id="approve-button" class="button button--approve" type="button" disabled>Approve Once</button>
+            <button id="deny-button" class="button button--deny" type="button" disabled>Deny</button>
+          </div>
+          <p class="approval-footnote">Terminal (<code>/dev/tty</code>) and web race on one first-winner transition.</p>
         </div>
-        <div>
-          <dt>Elapsed</dt>
-          <dd id="run-elapsed">—</dd>
-        </div>
-        <div>
-          <dt>Audit writer</dt>
-          <dd id="audit-health" role="status" aria-live="polite">Unknown</dd>
-        </div>
-        <div class="run-cwd">
-          <dt>Working directory</dt>
-          <dd id="run-cwd">Unavailable</dd>
-        </div>
-        <div>
-          <dt>Run ID</dt>
-          <dd id="run-id">Unavailable</dd>
-        </div>
-      </dl>
-    </section>
+      </aside>
+    </div>
 
     <section class="panel manifest-panel" aria-labelledby="manifest-heading">
-      <div class="section-heading">
-        <div>
-          <p class="section-index">02</p>
-          <h2 id="manifest-heading">Exact enforcement manifest</h2>
+      <div class="chrome">
+        <div class="chrome__left">
+          <span class="chrome__index">04</span>
+          <h2 id="manifest-heading">Exact Enforcement Manifest</h2>
         </div>
-        <p class="manifest-note">Scope, not marketing</p>
+        <span class="chrome__hint">Stamped in metadata.json</span>
       </div>
       <div id="manifest" class="manifest" aria-live="polite">
         <p class="empty-state">Waiting for authoritative run state.</p>
       </div>
     </section>
-
-    <div class="workspace">
-      <section class="panel activity-panel" aria-labelledby="activity-heading">
-        <div class="section-heading">
-          <div>
-            <p class="section-index">03</p>
-            <h2 id="activity-heading">Bounded activity</h2>
-          </div>
-          <span id="activity-count" class="activity-count">0 events</span>
-        </div>
-        <ol id="activity" class="activity" aria-live="polite" aria-relevant="additions text">
-          <li class="empty-state">No activity received.</li>
-        </ol>
-      </section>
-
-      <aside class="panel approval-panel" aria-labelledby="approval-heading">
-        <div class="section-heading">
-          <div>
-            <p class="section-index">04</p>
-            <h2 id="approval-heading">Approval</h2>
-          </div>
-          <span id="approval-state" class="approval-state">None pending</span>
-        </div>
-
-        <div id="approval-empty" class="approval-empty">
-          <p>No pending approval.</p>
-          <p>The console never creates authority; it can only resolve the run's current request.</p>
-        </div>
-
-        <div id="approval-request" class="approval-request" hidden>
-          <p class="approval-alert">Approval required</p>
-          <dl class="approval-details">
-            <div>
-              <dt id="approval-argv-label">Exact argv</dt>
-              <dd><code id="approval-argv"></code></dd>
-            </div>
-            <div>
-              <dt id="approval-cwd-label">Working directory</dt>
-              <dd><code id="approval-cwd"></code></dd>
-            </div>
-            <div>
-              <dt>Rule</dt>
-              <dd><code id="approval-rule"></code></dd>
-            </div>
-            <div>
-              <dt>Reason</dt>
-              <dd id="approval-reason"></dd>
-            </div>
-            <div>
-              <dt>Approval ID</dt>
-              <dd><code id="approval-id"></code></dd>
-            </div>
-          </dl>
-          <div class="approval-actions">
-            <button id="approve-button" class="button button--approve" type="button">Approve Once</button>
-            <button id="deny-button" class="button button--deny" type="button">Deny</button>
-          </div>
-        </div>
-      </aside>
-    </div>
   </main>
 
   <footer class="control-bar">
-    <div id="notice" class="notice" role="status" aria-live="assertive">Waiting for state.</div>
+    <div id="notice" class="notice" role="status" aria-live="assertive">Waiting for authoritative state.</div>
     <button id="kill-button" class="button button--kill" type="button" disabled>Kill Run</button>
   </footer>
 </body>
