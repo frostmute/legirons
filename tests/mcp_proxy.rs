@@ -675,7 +675,9 @@ fn m45_approval_is_single_use_and_bound_to_canonical_args_sha256() {
     use sha2::{Digest, Sha256};
     let canonical = r#"{"base":"main","title":"Fix"}"#;
     assert_eq!(pending["target"]["canonical_args"], canonical);
-    assert_eq!(hash, format!("{:x}", Sha256::digest(canonical.as_bytes())));
+    let digest = Sha256::digest(canonical.as_bytes());
+    let expected: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    assert_eq!(hash, expected);
     assert_eq!(rig.post(&format!("/api/v1/approvals/{id}/approve")), 202);
     rig.response(first);
     let second = rig.send(call(

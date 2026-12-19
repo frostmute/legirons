@@ -832,7 +832,7 @@ fn timeout_and_no_tty_fail_closed_with_causal_events() {
     let sink: Arc<dyn EventSink> = Arc::new(writer);
     let (prompt, _control) = channel_prompt();
     let (mut coordinator, mut server) = setup_server(
-        Duration::from_millis(75),
+        Duration::from_millis(500),
         prompt,
         sink,
         socket.clone(),

@@ -220,7 +220,12 @@ pub fn canonicalize_json_and_hash(value: &serde_json::Value) -> (String, String)
     }
     let mut canonical = String::new();
     append(value, &mut canonical);
-    let hash = format!("{:x}", Sha256::digest(canonical.as_bytes()));
+    let digest = Sha256::digest(canonical.as_bytes());
+    let mut hash = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hash, "{byte:02x}");
+    }
     (canonical, hash)
 }
 
