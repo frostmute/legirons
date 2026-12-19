@@ -1,7 +1,7 @@
 //! Integration tests for the LegIrons MCP proxy and credential broker.
 //!
 //! Run with:
-//!   cargo test --test milestone45 -- --test-threads=1
+//!   cargo test --test mcp_proxy -- --test-threads=1
 //!
 //! Each test spins up an ephemeral in-process mock HTTP MCP server on 127.0.0.1:0
 //! that requires a real upstream secret (`Authorization: Bearer super-secret-upstream-token`)

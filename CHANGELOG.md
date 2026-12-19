@@ -23,6 +23,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Refactored `Supervisor::run_with_approval_audit_and_lifecycle` into explicit `prepare_run`, `spawn_and_start_services`, `wait_for_root_exit`, and `shutdown_run` phases.
 - Renamed milestone-based integration tests to feature-based names (`git_wrapper`, `audit_log`, `approval`, `approval_control`, `console_api`, `mcp_proxy`).
 - Cleaned personal local tooling entries from `.gitignore`.
+- Upgraded dependencies: `dirs` `5` → `7`, `sha2` `0.10` → `0.11` (explicit hex digest encoding), `anyhow` `1.0.105`, `libc` `0.2.191`, and `actions/checkout` `4` → `7`.
+- Stabilized CI tests (`SO_SNDBUF`/`SO_RCVBUF` backpressure saturation, approval timeout headroom) and isolated `rust-cache` keys by runner OS.
+
+### Removed
+- Removed obsolete pre-Phase-0 draft `README - OPEN AGENT CONTROL PLANE - legirons draft.md`.
 
 ## [0.1.0] - 2026-12-07
 
