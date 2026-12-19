@@ -28,6 +28,15 @@ fn main() -> ExitCode {
             policy,
         } => (command, args, policy),
         cli::Subcommand::Runs {
+            command: cli::RunsCommand::List { limit, json },
+        } => return run_list(*limit, *json),
+        cli::Subcommand::Runs {
+            command: cli::RunsCommand::Show { id, json },
+        } => return run_show(id, *json),
+        cli::Subcommand::Runs {
+            command: cli::RunsCommand::Tail { id, follow, json },
+        } => return run_tail(id, *follow, *json),
+        cli::Subcommand::Runs {
             command:
                 cli::RunsCommand::Prune {
                     older_than,
@@ -231,6 +240,176 @@ fn valid_resolved_executable(path: &Path) -> bool {
     }
     std::fs::metadata(path)
         .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
+}
+
+fn run_list(limit: Option<usize>, json: bool) -> ExitCode {
+    let root = match cli::runs_root() {
+        Ok(root) => root,
+        Err(error) => return fail(&format!("cannot determine runs directory: {error:#}")),
+    };
+    let summaries = match runs::list_runs(&root, limit) {
+        Ok(summaries) => summaries,
+        Err(error) => return fail(&format!("failed to list runs: {error:#}")),
+    };
+    let stdout = std::io::stdout();
+    let mut out = stdout.lock();
+    if json {
+        match serde_json::to_string_pretty(&summaries) {
+            Ok(text) => {
+                let _ = writeln!(out, "{text}");
+                return ExitCode::SUCCESS;
+            }
+            Err(error) => return fail(&format!("failed to serialize runs: {error}")),
+        }
+    }
+    if summaries.is_empty() {
+        let _ = writeln!(out, "No runs found in {}", root.display());
+        return ExitCode::SUCCESS;
+    }
+    let _ = writeln!(
+        out,
+        "{:<36}  {:<20}  {:<10}  {:>4}  {:>4}  {:>4}  COMMAND",
+        "RUN ID", "STARTED", "STATUS", "APPR", "DENY", "MCP"
+    );
+    for run in &summaries {
+        let started = run.start_ts.as_deref().unwrap_or("-");
+        let command = match &run.command {
+            Some(cmd) if run.args.is_empty() => cmd.clone(),
+            Some(cmd) => format!("{cmd} {}", run.args.join(" ")),
+            None => "-".to_owned(),
+        };
+        let cwd = run.cwd.as_deref().unwrap_or("-");
+        let _ = writeln!(
+            out,
+            "{:<36}  {:<20}  {:<10}  {:>4}  {:>4}  {:>4}  {}  ({})",
+            run.run_id,
+            started,
+            run.status,
+            run.approvals,
+            run.denials,
+            run.mcp_calls,
+            command,
+            cwd
+        );
+    }
+    ExitCode::SUCCESS
+}
+
+fn run_show(selector: &str, json: bool) -> ExitCode {
+    let root = match cli::runs_root() {
+        Ok(root) => root,
+        Err(error) => return fail(&format!("cannot determine runs directory: {error:#}")),
+    };
+    let detail = match runs::show_run(&root, selector) {
+        Ok(detail) => detail,
+        Err(error) => return fail(&format!("failed to show run: {error:#}")),
+    };
+    let stdout = std::io::stdout();
+    let mut out = stdout.lock();
+    if json {
+        match serde_json::to_string_pretty(&detail) {
+            Ok(text) => {
+                let _ = writeln!(out, "{text}");
+                return ExitCode::SUCCESS;
+            }
+            Err(error) => return fail(&format!("failed to serialize run: {error}")),
+        }
+    }
+    let _ = writeln!(out, "Run:      {}", detail.run_id);
+    let _ = writeln!(out, "Status:   {}", detail.status);
+    if let Some(meta) = &detail.metadata {
+        let cmd = meta
+            .get("command")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("-");
+        let cwd = meta
+            .get("cwd")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("-");
+        let started = meta
+            .get("start_ts")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("-");
+        let _ = writeln!(out, "Started:  {started}");
+        let _ = writeln!(out, "Command:  {cmd}");
+        let _ = writeln!(out, "CWD:      {cwd}");
+        if let Some(manifest) = meta
+            .get("enforcement")
+            .and_then(serde_json::Value::as_object)
+        {
+            let _ = writeln!(out, "\nEnforcement manifest:");
+            for (capability, info) in manifest {
+                let level = info
+                    .get("level")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("unknown");
+                let mech = info
+                    .get("mechanism")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("-");
+                let _ = writeln!(out, "  {capability:<22}  {level:<11}  {mech}");
+            }
+        }
+    }
+    let _ = writeln!(
+        out,
+        "\nCounts:   approvals={} denials={} mcp_calls={}",
+        detail.approvals, detail.denials, detail.mcp_calls
+    );
+    let _ = writeln!(out, "\nEvents ({}):", detail.events.len());
+    for event in &detail.events {
+        if writeln!(out, "  {}", runs::format_event_line(event)).is_err() {
+            return ExitCode::SUCCESS;
+        }
+    }
+    if detail.corrupt_lines > 0 {
+        eprintln!(
+            "legiron: skipped {} partial or corrupt line(s) in events.jsonl",
+            detail.corrupt_lines
+        );
+    }
+    ExitCode::SUCCESS
+}
+
+fn run_tail(selector: &str, follow: bool, json: bool) -> ExitCode {
+    let root = match cli::runs_root() {
+        Ok(root) => root,
+        Err(error) => return fail(&format!("cannot determine runs directory: {error:#}")),
+    };
+    let stdout = std::io::stdout();
+    let mut out = stdout.lock();
+    let mut pipe_closed = false;
+    let report = match runs::tail_run(
+        &root,
+        selector,
+        follow,
+        std::time::Duration::from_millis(200),
+        None,
+        |event| {
+            let line = if json {
+                serde_json::to_string(event).unwrap_or_default()
+            } else {
+                runs::format_event_line(event)
+            };
+            if writeln!(out, "{line}").is_err() {
+                pipe_closed = true;
+                return Err(anyhow::anyhow!("stdout closed"));
+            }
+            let _ = out.flush();
+            Ok(())
+        },
+    ) {
+        Ok(report) => report,
+        Err(_) if pipe_closed => return ExitCode::SUCCESS,
+        Err(error) => return fail(&format!("failed to tail run: {error:#}")),
+    };
+    if report.corrupt_lines > 0 {
+        eprintln!(
+            "legiron: skipped {} partial or corrupt line(s) in events.jsonl",
+            report.corrupt_lines
+        );
+    }
+    ExitCode::SUCCESS
 }
 
 fn run_prune(older_than: Option<&str>, keep: Option<usize>, dry_run: bool) -> ExitCode {

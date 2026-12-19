@@ -30,6 +30,37 @@ pub enum Subcommand {
 
 #[derive(Parser, Debug)]
 pub enum RunsCommand {
+    /// List recent runs and summary counts (read-only).
+    #[command(name = "list")]
+    List {
+        /// Maximum number of runs to show (newest first).
+        #[arg(long)]
+        limit: Option<usize>,
+        /// Emit structured JSON instead of a table.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show metadata, enforcement manifest, and event timeline for one run (read-only).
+    #[command(name = "show")]
+    Show {
+        /// Run UUID, unique UUID prefix, or `latest`.
+        id: String,
+        /// Emit structured JSON instead of formatted text.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Stream events from one run's audit log (read-only).
+    #[command(name = "tail")]
+    Tail {
+        /// Run UUID, unique UUID prefix, or `latest`.
+        id: String,
+        /// Follow newly appended events until the run records `process.exit`.
+        #[arg(short = 'f', long)]
+        follow: bool,
+        /// Emit newline-delimited JSON instead of formatted lines.
+        #[arg(long)]
+        json: bool,
+    },
     /// Remove completed run directories according to retention flags.
     #[command(name = "prune")]
     Prune {
