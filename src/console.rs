@@ -176,7 +176,7 @@ impl OperatorServer {
         let next_connection_id = Arc::clone(&self.next_connection_id);
         let stats = Arc::clone(&self.stats);
         match thread::Builder::new()
-            .name("legirons-console-accept".to_owned())
+            .name("legiron-console-accept".to_owned())
             .spawn(move || {
                 accept_loop(
                     listener,
@@ -215,7 +215,7 @@ impl OperatorServer {
         let active_streams = Arc::clone(&self.active_streams);
         let stats = Arc::clone(&self.stats);
         thread::Builder::new()
-            .name(format!("legirons-console-worker-{index}"))
+            .name(format!("legiron-console-worker-{index}"))
             .spawn(move || {
                 worker_loop(
                     receiver,

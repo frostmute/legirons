@@ -41,7 +41,7 @@ impl Default for EnforcementManifest {
             audit: EnforcementCapability {
                 level: EnforcementLevel::Observe,
                 mechanism: "local_jsonl",
-                scope: "events emitted by Legirons",
+                scope: "events emitted by LegIrons",
             },
             git: EnforcementCapability {
                 level: EnforcementLevel::Cooperative,
@@ -292,7 +292,7 @@ impl EventWriter {
             event
         };
         let record = EventRecord {
-            ts: chrono::Utc::now().to_rfc3339(),
+            ts: jiff::Timestamp::now().to_string(),
             run_id: self.inner.run_id.clone(),
             event,
         };

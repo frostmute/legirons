@@ -437,13 +437,10 @@ impl ApprovalClient {
         reason: String,
         display_target: Option<ActionTarget>,
     ) -> std::io::Result<ApprovalHandle> {
-        let requested = chrono::Utc::now();
+        let requested = jiff::Timestamp::now();
         let expires = requested
-            .checked_add_signed(
-                chrono::Duration::from_std(self.inner.config.timeout)
-                    .unwrap_or(chrono::Duration::MAX),
-            )
-            .unwrap_or(chrono::DateTime::<chrono::Utc>::MAX_UTC);
+            .checked_add(self.inner.config.timeout)
+            .unwrap_or(jiff::Timestamp::MAX);
         let request = Arc::new(ApprovalRequest {
             approval_id: format!("approval_{}", uuid::Uuid::new_v4()),
             action,
@@ -451,8 +448,8 @@ impl ApprovalClient {
             display_target,
             rule_id,
             reason,
-            requested_at: requested.to_rfc3339(),
-            expires_at: expires.to_rfc3339(),
+            requested_at: requested.to_string(),
+            expires_at: expires.to_string(),
             deadline: Instant::now() + self.inner.config.timeout,
         });
         let entry = Arc::new(ApprovalEntry {
@@ -1056,7 +1053,7 @@ impl TtyApprovalPrompt {
             Some(vault) => vault.redact(text),
             None => text.to_owned(),
         };
-        writeln!(tty, "\nLEGIRONS APPROVAL")?;
+        writeln!(tty, "\nLEGIRON APPROVAL")?;
         match request.display_target.as_ref().unwrap_or(&request.target) {
             ActionTarget::Cli { argv, cwd, .. } => {
                 writeln!(tty, "  {}", redact(&argv.join(" ")))?;

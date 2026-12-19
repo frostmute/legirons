@@ -1,9 +1,9 @@
 #![cfg(unix)]
 
-use legirons::events::{Event, EventWriter};
-use legirons::ipc::{connect_and_request, IpcServer};
-use legirons::policy::{git_operation, Action, Decision, PolicyEngine};
-use legirons::wrappers;
+use legiron::events::{Event, EventWriter};
+use legiron::ipc::{connect_and_request, IpcServer};
+use legiron::policy::{git_operation, Action, Decision, PolicyEngine};
+use legiron::wrappers;
 use serde_json::Value;
 use std::collections::HashSet;
 use std::ffi::OsString;
@@ -19,8 +19,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
-fn ma_binary() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_ma"))
+fn legiron_binary() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_legiron"))
 }
 
 fn real_git() -> PathBuf {
@@ -36,29 +36,31 @@ fn run_git(repo: &Path, args: &[&str]) {
     assert!(status.success(), "setup git {:?} failed: {status}", args);
 }
 
-fn run_ma(home: &Path, cwd: &Path, args: &[&str]) -> Output {
-    Command::new(ma_binary())
+fn run_legiron(home: &Path, cwd: &Path, args: &[&str]) -> Output {
+    Command::new(legiron_binary())
         .env("HOME", home)
+        .env_remove("XDG_STATE_HOME")
         .current_dir(cwd)
         .args(args)
         .output()
-        .expect("run ma")
+        .expect("run legiron")
 }
 
-fn run_ma_and_deny_web_approval(home: &Path, cwd: &Path, args: &[&str]) -> Output {
-    let mut child = Command::new(ma_binary())
+fn run_legiron_and_deny_web_approval(home: &Path, cwd: &Path, args: &[&str]) -> Output {
+    let mut child = Command::new(legiron_binary())
         .env("HOME", home)
+        .env_remove("XDG_STATE_HOME")
         .current_dir(cwd)
         .args(args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .expect("spawn ma");
+        .expect("spawn legiron");
     let mut stderr = BufReader::new(child.stderr.take().unwrap());
     let mut first_line = String::new();
     stderr.read_line(&mut first_line).unwrap();
     let url = first_line
-        .strip_prefix("legirons: operator console: ")
+        .strip_prefix("legiron: operator console: ")
         .expect("operator console URL")
         .trim();
     let (origin, token) = url.split_once("/#token=").unwrap();
@@ -101,7 +103,7 @@ fn run_ma_and_deny_web_approval(home: &Path, cwd: &Path, args: &[&str]) -> Outpu
         stderr.read_to_end(&mut bytes).unwrap();
         bytes
     });
-    let mut output = child.wait_with_output().expect("wait for ma");
+    let mut output = child.wait_with_output().expect("wait for legiron");
     output.stderr = stderr_reader.join().unwrap();
     output
 }
@@ -122,7 +124,7 @@ fn http_console_request(address: SocketAddrV4, request: &str) -> Vec<u8> {
 }
 
 fn run_directories(home: &Path) -> HashSet<PathBuf> {
-    let root = home.join(".ma/runs");
+    let root = home.join(".local/state/legiron/runs");
     fs::read_dir(root)
         .map(|entries| {
             entries
@@ -236,7 +238,7 @@ fn discovery_requires_regular_executable_and_skips_current_binary() {
     let hardlink_path = std::env::join_paths([hardlink_dir]).unwrap();
     assert!(
         wrappers::discover_real_binary_in_path("git", &hardlink_path, Some(&found)).is_none(),
-        "a hard link to ma must not be selected as real git"
+        "a hard link to legiron must not be selected as real git"
     );
 }
 
@@ -256,8 +258,9 @@ fn wrapper_executes_canonical_git_without_recursion_and_preserves_status() {
         ),
     );
 
-    let output = Command::new(ma_binary())
+    let output = Command::new(legiron_binary())
         .env("HOME", &home)
+        .env_remove("XDG_STATE_HOME")
         .env("PATH", prepend_path(&bin))
         .current_dir(temp.path())
         .args(["run", "git", "status"])
@@ -281,10 +284,10 @@ fn wrapper_executes_canonical_git_without_recursion_and_preserves_status() {
 fn wrapper_fails_closed_when_supervisor_is_unavailable() {
     let temp = TempDir::new().unwrap();
     let wrapper = temp.path().join("git");
-    symlink(ma_binary(), &wrapper).unwrap();
+    symlink(legiron_binary(), &wrapper).unwrap();
     let output = Command::new(wrapper)
-        .env("LEGIRONS_CONTROL_SOCKET", temp.path().join("missing.sock"))
-        .env("LEGIRONS_RUN_TOKEN", "unused")
+        .env("LEGIRON_CONTROL_SOCKET", temp.path().join("missing.sock"))
+        .env("LEGIRON_RUN_TOKEN", "unused")
         .arg("status")
         .output()
         .unwrap();
@@ -292,7 +295,7 @@ fn wrapper_fails_closed_when_supervisor_is_unavailable() {
     assert!(!output.status.success());
     assert_eq!(
         String::from_utf8(output.stderr).unwrap().trim(),
-        "legirons: control plane unavailable; refusing intercepted action"
+        "legiron: control plane unavailable; refusing intercepted action"
     );
 }
 
@@ -300,12 +303,12 @@ fn wrapper_fails_closed_when_supervisor_is_unavailable() {
 fn expected_wrapper_failures_are_explicit_and_fail_closed() {
     let temp = TempDir::new().unwrap();
     let wrapper = temp.path().join("git");
-    symlink(ma_binary(), &wrapper).unwrap();
+    symlink(legiron_binary(), &wrapper).unwrap();
 
     let missing_environment = Command::new(&wrapper).arg("status").output().unwrap();
     let stderr = String::from_utf8(missing_environment.stderr).unwrap();
     assert!(!missing_environment.status.success());
-    assert!(stderr.contains("LEGIRONS_CONTROL_SOCKET is not set"));
+    assert!(stderr.contains("LEGIRON_CONTROL_SOCKET is not set"));
     assert!(!stderr.contains("Error:"));
 
     let socket = temp.path().join("malformed.sock");
@@ -317,8 +320,8 @@ fn expected_wrapper_failures_are_explicit_and_fail_closed() {
         stream.write_all(b"not-json\n").unwrap();
     });
     let malformed = Command::new(&wrapper)
-        .env("LEGIRONS_CONTROL_SOCKET", &socket)
-        .env("LEGIRONS_RUN_TOKEN", "token")
+        .env("LEGIRON_CONTROL_SOCKET", &socket)
+        .env("LEGIRON_RUN_TOKEN", "token")
         .arg("status")
         .output()
         .unwrap();
@@ -326,7 +329,7 @@ fn expected_wrapper_failures_are_explicit_and_fail_closed() {
     assert!(!malformed.status.success());
     assert_eq!(
         String::from_utf8(malformed.stderr).unwrap().trim(),
-        "legirons: invalid control plane response; refusing intercepted action"
+        "legiron: invalid control plane response; refusing intercepted action"
     );
 }
 
@@ -338,8 +341,9 @@ fn missing_real_git_aborts_before_the_child_runs() {
     let marker = temp.path().join("child-ran");
     fs::create_dir(&home).unwrap();
     fs::create_dir(&empty_path).unwrap();
-    let output = Command::new(ma_binary())
+    let output = Command::new(legiron_binary())
         .env("HOME", &home)
+        .env_remove("XDG_STATE_HOME")
         .env("PATH", &empty_path)
         .args(["run", "sh", "-c", &format!("touch '{}'", marker.display())])
         .output()
@@ -362,8 +366,9 @@ fn unknown_git_subcommand_is_allowed_through_the_real_executable() {
     fs::create_dir(&home).unwrap();
     fs::create_dir(&bin).unwrap();
     write_executable(&bin.join("git"), "#!/bin/sh\nexit 0\n");
-    let output = Command::new(ma_binary())
+    let output = Command::new(legiron_binary())
         .env("HOME", &home)
+        .env_remove("XDG_STATE_HOME")
         .env("PATH", prepend_path(&bin))
         .current_dir(temp.path())
         .args(["run", "git", "future-command"])
@@ -385,10 +390,10 @@ fn spawn_failure_leaves_no_socket_or_wrapper() {
     let temp = TempDir::new().unwrap();
     let home = temp.path().join("home");
     fs::create_dir(&home).unwrap();
-    let output = run_ma(
+    let output = run_legiron(
         &home,
         temp.path(),
-        &["run", "legirons-command-that-does-not-exist"],
+        &["run", "legiron-command-that-does-not-exist"],
     );
     assert!(!output.status.success());
     let run = run_directories(&home).into_iter().next().unwrap();
@@ -432,9 +437,10 @@ fn run_wrapper_and_socket_modes_are_private_even_with_permissive_umask() {
     let temp = TempDir::new().unwrap();
     let home = temp.path().join("home");
     fs::create_dir(&home).unwrap();
-    let mut command = Command::new(ma_binary());
+    let mut command = Command::new(legiron_binary());
     command
         .env("HOME", &home)
+        .env_remove("XDG_STATE_HOME")
         .current_dir(temp.path())
         .args(["run", "/bin/true"]);
     unsafe {
@@ -565,8 +571,8 @@ fn temporary_git_repo_smoke_has_exact_causal_events_and_no_secret() {
     fs::create_dir(&repo).unwrap();
 
     run_git(&repo, &["init", "-q"]);
-    run_git(&repo, &["config", "user.email", "legirons@example.invalid"]);
-    run_git(&repo, &["config", "user.name", "Legirons Test"]);
+    run_git(&repo, &["config", "user.email", "legiron@example.invalid"]);
+    run_git(&repo, &["config", "user.name", "LegIrons Test"]);
     fs::write(repo.join("tracked.txt"), "initial\n").unwrap();
     run_git(&repo, &["add", "tracked.txt"]);
     run_git(&repo, &["commit", "-qm", "initial"]);
@@ -585,7 +591,7 @@ fn temporary_git_repo_smoke_has_exact_causal_events_and_no_secret() {
     fs::write(repo.join("tracked.txt"), "changed\n").unwrap();
 
     let before_direct = run_directories(&home);
-    let direct = run_ma(
+    let direct = run_legiron(
         &home,
         &repo,
         &["run", "git", "--no-pager", "status", "--short"],
@@ -618,13 +624,13 @@ fn temporary_git_repo_smoke_has_exact_causal_events_and_no_secret() {
     assert_eq!(direct_events[1]["operation"], "status");
 
     let before_option_push = run_directories(&home);
-    let option_push = run_ma_and_deny_web_approval(
+    let option_push = run_legiron_and_deny_web_approval(
         &home,
         &repo,
         &["run", "git", "-P", "push", "origin", "main"],
     );
     assert_eq!(option_push.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&option_push.stderr).contains("legirons: blocked `git push`"));
+    assert!(String::from_utf8_lossy(&option_push.stderr).contains("legiron: blocked `git push`"));
     let option_push_run = only_new_run(&before_option_push, &home);
     let (_, option_push_events) = read_events(&option_push_run);
     assert_eq!(option_push_events[1]["operation"], "push");
@@ -642,7 +648,7 @@ fn temporary_git_repo_smoke_has_exact_causal_events_and_no_secret() {
     );
 
     let before_nested = run_directories(&home);
-    let nested = run_ma_and_deny_web_approval(
+    let nested = run_legiron_and_deny_web_approval(
         &home,
         &repo,
         &[
@@ -654,7 +660,7 @@ fn temporary_git_repo_smoke_has_exact_causal_events_and_no_secret() {
     );
     assert_eq!(nested.status.code(), Some(1));
     let stderr = String::from_utf8(nested.stderr).unwrap();
-    assert!(stderr.contains("legirons: blocked `git push`"), "{stderr}");
+    assert!(stderr.contains("legiron: blocked `git push`"), "{stderr}");
     assert!(stderr.contains("rule: git.push"), "{stderr}");
     assert!(
         stderr.contains("reason: operator denied approval"),
@@ -697,7 +703,7 @@ fn temporary_git_repo_smoke_has_exact_causal_events_and_no_secret() {
     assert!(events[10].get("status").is_some());
     assert!(events[10].get("exit_code").is_some());
     assert!(!event_text.contains("token"));
-    assert!(!event_text.contains("LEGIRONS_RUN_TOKEN"));
+    assert!(!event_text.contains("LEGIRON_RUN_TOKEN"));
     assert!(!nested_run.join("control.sock").exists());
     assert!(!nested_run.join("wrappers").exists());
 }
@@ -720,7 +726,7 @@ fn direct_cli_accepts_hyphenated_shell_arguments_without_separator() {
     let temp = TempDir::new().unwrap();
     let home = temp.path().join("home");
     fs::create_dir(&home).unwrap();
-    let output = run_ma(
+    let output = run_legiron(
         &home,
         temp.path(),
         &["run", "sh", "-c", "printf direct-cli"],
@@ -741,14 +747,15 @@ fn long_home_path_supports_managed_git_and_cleans_socket() {
     fs::create_dir(&home).unwrap();
     fs::create_dir(&repo).unwrap();
     run_git(&repo, &["init", "-q"]);
-    let mut child = Command::new(ma_binary())
+    let mut child = Command::new(legiron_binary())
         .env("HOME", &home)
+        .env_remove("XDG_STATE_HOME")
         .current_dir(&repo)
         .args([
             "run",
             "sh",
             "-c",
-            "printf '%s\\n' \"$LEGIRONS_CONTROL_SOCKET\"; git status --short; read answer",
+            "printf '%s\\n' \"$LEGIRON_CONTROL_SOCKET\"; git status --short; read answer",
         ])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

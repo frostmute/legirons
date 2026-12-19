@@ -11,8 +11,8 @@ use tempfile::TempDir;
 const TIMEOUT: Duration = Duration::from_secs(10);
 const DROP_GRACE: Duration = Duration::from_secs(2);
 
-fn ma_binary() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_ma"))
+fn legiron_binary() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_legiron"))
 }
 
 fn read_pid_with_timeout(path: &Path) -> u32 {
@@ -82,11 +82,11 @@ fn wait_child_bounded(child: &mut Child, timeout: Duration) -> Option<ExitStatus
     }
 }
 
-fn wait_for_ma(child: &mut Child) -> ExitStatus {
-    wait_child_bounded(child, TIMEOUT).expect("ma did not exit within bound")
+fn wait_for_legiron(child: &mut Child) -> ExitStatus {
+    wait_child_bounded(child, TIMEOUT).expect("legiron did not exit within bound")
 }
 
-fn terminate_and_reap_ma(child: &mut Child) {
+fn terminate_and_reap_legiron(child: &mut Child) {
     if matches!(child.try_wait(), Ok(Some(_))) {
         return;
     }
@@ -113,7 +113,7 @@ fn terminate_exact_pid(pid: u32) {
 }
 
 fn only_run(home: &Path) -> PathBuf {
-    let runs: Vec<_> = fs::read_dir(home.join(".ma/runs"))
+    let runs: Vec<_> = fs::read_dir(home.join(".local/state/legiron/runs"))
         .unwrap()
         .map(|entry| entry.unwrap().path())
         .collect();
@@ -137,14 +137,14 @@ fn event_types(run: &Path) -> Vec<String> {
 }
 
 struct Cleanup {
-    ma: Option<Child>,
+    legiron: Option<Child>,
     recorded: Vec<u32>,
 }
 
 impl Drop for Cleanup {
     fn drop(&mut self) {
-        if let Some(child) = self.ma.as_mut() {
-            terminate_and_reap_ma(child);
+        if let Some(child) = self.legiron.as_mut() {
+            terminate_and_reap_legiron(child);
         }
         for pid in self.recorded.drain(..) {
             terminate_exact_pid(pid);
@@ -159,8 +159,9 @@ fn run_signal_case(signal: libc::c_int, expected_status: i32) {
     let grandchild_pid_file = temp.path().join("grandchild.pid");
     fs::create_dir(&home).unwrap();
 
-    let ma = Command::new(ma_binary())
+    let legiron = Command::new(legiron_binary())
         .env("HOME", &home)
+        .env_remove("XDG_STATE_HOME")
         .env("CHILD_PID_FILE", &child_pid_file)
         .env("GRANDCHILD_PID_FILE", &grandchild_pid_file)
         .args([
@@ -171,9 +172,9 @@ fn run_signal_case(signal: libc::c_int, expected_status: i32) {
         ])
         .spawn()
         .expect("spawn supervised shell");
-    let ma_pid = ma.id();
+    let legiron_pid = legiron.id();
     let mut cleanup = Cleanup {
-        ma: Some(ma),
+        legiron: Some(legiron),
         recorded: Vec::new(),
     };
 
@@ -181,12 +182,12 @@ fn run_signal_case(signal: libc::c_int, expected_status: i32) {
     cleanup.recorded.push(child_pid);
     let grandchild_pid = read_pid_with_timeout(&grandchild_pid_file);
     cleanup.recorded.push(grandchild_pid);
-    assert_ne!(ma_pid, child_pid);
+    assert_ne!(legiron_pid, child_pid);
     assert_ne!(child_pid, grandchild_pid);
 
-    assert_eq!(unsafe { libc::kill(ma_pid as libc::pid_t, signal) }, 0);
-    let status = wait_for_ma(cleanup.ma.as_mut().unwrap());
-    cleanup.ma.take();
+    assert_eq!(unsafe { libc::kill(legiron_pid as libc::pid_t, signal) }, 0);
+    let status = wait_for_legiron(cleanup.legiron.as_mut().unwrap());
+    cleanup.legiron.take();
     assert_eq!(status.code(), Some(expected_status));
 
     wait_for_termination(child_pid);
@@ -196,18 +197,19 @@ fn run_signal_case(signal: libc::c_int, expected_status: i32) {
 }
 
 #[test]
-fn sigterm_to_ma_terminates_child_and_grandchild_with_conventional_status() {
+fn sigterm_to_legiron_terminates_child_and_grandchild_with_conventional_status() {
     run_signal_case(libc::SIGTERM, 143);
 }
 
 #[test]
-fn sigint_to_ma_is_forwarded_as_sigint_with_conventional_status() {
+fn sigint_to_legiron_is_forwarded_as_sigint_with_conventional_status() {
     let temp = TempDir::new().unwrap();
     let home = temp.path().join("home");
     let child_pid_file = temp.path().join("child.pid");
     fs::create_dir(&home).unwrap();
-    let ma = Command::new(ma_binary())
+    let legiron = Command::new(legiron_binary())
         .env("HOME", &home)
+        .env_remove("XDG_STATE_HOME")
         .env("CHILD_PID_FILE", &child_pid_file)
         .args([
             "run",
@@ -217,20 +219,20 @@ fn sigint_to_ma_is_forwarded_as_sigint_with_conventional_status() {
         ])
         .spawn()
         .unwrap();
-    let ma_pid = ma.id();
+    let legiron_pid = legiron.id();
     let mut cleanup = Cleanup {
-        ma: Some(ma),
+        legiron: Some(legiron),
         recorded: Vec::new(),
     };
     let child_pid = read_pid_with_timeout(&child_pid_file);
     cleanup.recorded.push(child_pid);
 
     assert_eq!(
-        unsafe { libc::kill(ma_pid as libc::pid_t, libc::SIGINT) },
+        unsafe { libc::kill(legiron_pid as libc::pid_t, libc::SIGINT) },
         0
     );
-    let status = wait_for_ma(cleanup.ma.as_mut().unwrap());
-    cleanup.ma.take();
+    let status = wait_for_legiron(cleanup.legiron.as_mut().unwrap());
+    cleanup.legiron.take();
     assert_eq!(status.code(), Some(130));
     wait_for_termination(child_pid);
     cleanup.recorded.clear();
@@ -242,8 +244,9 @@ fn normal_root_exit_cleans_ordinary_background_descendant() {
     let home = temp.path().join("home");
     let sleep_pid_file = temp.path().join("sleep.pid");
     fs::create_dir(&home).unwrap();
-    let ma = Command::new(ma_binary())
+    let legiron = Command::new(legiron_binary())
         .env("HOME", &home)
+        .env_remove("XDG_STATE_HOME")
         .env("SLEEP_PID_FILE", &sleep_pid_file)
         .args([
             "run",
@@ -257,13 +260,13 @@ fn normal_root_exit_cleans_ordinary_background_descendant() {
         .spawn()
         .unwrap();
     let mut cleanup = Cleanup {
-        ma: Some(ma),
+        legiron: Some(legiron),
         recorded: Vec::new(),
     };
     let sleep_pid = read_pid_with_timeout(&sleep_pid_file);
     cleanup.recorded.push(sleep_pid);
-    let status = wait_for_ma(cleanup.ma.as_mut().unwrap());
-    cleanup.ma.take();
+    let status = wait_for_legiron(cleanup.legiron.as_mut().unwrap());
+    cleanup.legiron.take();
     assert_eq!(status.code(), Some(0));
     wait_for_termination(sleep_pid);
     cleanup.recorded.clear();
@@ -294,8 +297,9 @@ fn stubborn_background_descendant_forces_sigkill_escalation() {
     let stubborn_pid_file = temp.path().join("stubborn.pid");
     fs::create_dir(&home).unwrap();
     let script = "sh -c 'trap \"\" TERM; echo $$ > \"$STUBBORN_PID_FILE\"; while :; do sleep 1; done' & i=0; while [ ! -s \"$STUBBORN_PID_FILE\" ] && [ \"$i\" -lt 250 ]; do i=$((i+1)); sleep 0.02; done; test -s \"$STUBBORN_PID_FILE\"";
-    let ma = Command::new(ma_binary())
+    let legiron = Command::new(legiron_binary())
         .env("HOME", &home)
+        .env_remove("XDG_STATE_HOME")
         .env("STUBBORN_PID_FILE", &stubborn_pid_file)
         .args(["run", "sh", "-c", script])
         .stdin(Stdio::null())
@@ -304,13 +308,13 @@ fn stubborn_background_descendant_forces_sigkill_escalation() {
         .spawn()
         .unwrap();
     let mut cleanup = Cleanup {
-        ma: Some(ma),
+        legiron: Some(legiron),
         recorded: Vec::new(),
     };
     let stubborn_pid = read_pid_with_timeout(&stubborn_pid_file);
     cleanup.recorded.push(stubborn_pid);
-    let status = wait_for_ma(cleanup.ma.as_mut().unwrap());
-    cleanup.ma.take();
+    let status = wait_for_legiron(cleanup.legiron.as_mut().unwrap());
+    cleanup.legiron.take();
     assert_eq!(status.code(), Some(0));
     wait_for_termination(stubborn_pid);
     cleanup.recorded.clear();
@@ -339,7 +343,7 @@ fn stubborn_background_descendant_forces_sigkill_escalation() {
 }
 
 struct EscapeGuard {
-    ma: Option<Child>,
+    legiron: Option<Child>,
     lease: PathBuf,
     launch_pid_file: PathBuf,
     helper_pid: Option<u32>,
@@ -351,11 +355,11 @@ impl EscapeGuard {
     }
 
     fn wait_ma(&mut self) -> ExitStatus {
-        wait_for_ma(self.ma.as_mut().expect("guard owns ma"))
+        wait_for_legiron(self.legiron.as_mut().expect("guard owns legiron"))
     }
 
     fn clear_ma_after_reap(&mut self) {
-        self.ma.take();
+        self.legiron.take();
     }
 }
 
@@ -368,8 +372,8 @@ impl Drop for EscapeGuard {
         if let Some(pid) = helper_pid {
             terminate_exact_pid(pid);
         }
-        if let Some(child) = self.ma.as_mut() {
-            terminate_and_reap_ma(child);
+        if let Some(child) = self.legiron.as_mut() {
+            terminate_and_reap_legiron(child);
         }
     }
 }
@@ -385,8 +389,9 @@ fn spawn_escape_run(temp: &TempDir, mode: &str) -> (PathBuf, PathBuf, EscapeGuar
     let lease = temp.path().join("lease");
     fs::create_dir(&home).unwrap();
     fs::write(&lease, b"live").unwrap();
-    let ma = Command::new(ma_binary())
+    let legiron = Command::new(legiron_binary())
         .env("HOME", &home)
+        .env_remove("XDG_STATE_HOME")
         .env("M25_ESCAPE_HELPER", mode)
         .env("ESCAPE_TEST_EXE", std::env::current_exe().unwrap())
         .env("ESCAPE_LAUNCH_PID_FILE", &launch_pid_file)
@@ -399,7 +404,7 @@ fn spawn_escape_run(temp: &TempDir, mode: &str) -> (PathBuf, PathBuf, EscapeGuar
         .spawn()
         .unwrap();
     let guard = EscapeGuard {
-        ma: Some(ma),
+        legiron: Some(legiron),
         lease,
         launch_pid_file,
         helper_pid: None,

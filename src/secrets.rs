@@ -117,7 +117,7 @@ mod tests {
 
     #[test]
     fn missing_or_empty_sources_fail_closed() {
-        let var = format!("LEGIRONS_MISSING_{}", uuid::Uuid::new_v4().simple());
+        let var = format!("LEGIRON_MISSING_{}", uuid::Uuid::new_v4().simple());
         assert!(
             SecretVault::load(&HashMap::from([("missing".into(), env_spec(&var, true))])).is_err()
         );
@@ -140,8 +140,8 @@ mod tests {
     #[test]
     fn scrubs_only_requested_environment_sources() {
         let suffix = uuid::Uuid::new_v4().simple().to_string();
-        let scrubbed = format!("LEGIRONS_SCRUB_{suffix}");
-        let retained = format!("LEGIRONS_RETAIN_{suffix}");
+        let scrubbed = format!("LEGIRON_SCRUB_{suffix}");
+        let retained = format!("LEGIRON_RETAIN_{suffix}");
         std::env::set_var(&scrubbed, "secret-one");
         std::env::set_var(&retained, "secret-two");
         let vault = SecretVault::load(&HashMap::from([
@@ -193,7 +193,7 @@ mod tests {
 
     #[test]
     fn environment_tokens_reject_invalid_header_characters_without_trimming() {
-        let var = format!("LEGIRONS_INVALID_{}", uuid::Uuid::new_v4().simple());
+        let var = format!("LEGIRON_INVALID_{}", uuid::Uuid::new_v4().simple());
         let specs = HashMap::from([("token".into(), env_spec(&var, true))]);
         std::env::set_var(&var, "token\n");
         let result = SecretVault::load(&specs);

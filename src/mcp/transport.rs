@@ -110,7 +110,7 @@ impl Resolver for CancellableResolver {
             return Err(cancelled());
         }
         let child = Command::new(&self.executable)
-            .arg("--legirons-internal-resolve")
+            .arg("--legiron-internal-resolve")
             .arg(host)
             .arg(port.to_string())
             .env_clear()

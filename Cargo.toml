@@ -1,10 +1,17 @@
 [package]
-name = "legirons"
+name = "legiron"
 version = "0.1.0"
 edition = "2021"
+rust-version = "1.100.0"
+description = "Unprivileged Unix supervisor for cooperative CLI/MCP policy mediation, one-shot human approvals, and process-group cleanup"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/frostmute/legirons"
+readme = "README.md"
+keywords = ["mcp", "ai-agents", "security", "supervisor", "cli"]
+categories = ["command-line-utilities", "development-tools"]
 
 [[bin]]
-name = "ma"
+name = "legiron"
 path = "src/main.rs"
 
 [lib]
@@ -15,9 +22,9 @@ clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 uuid = { version = "1", features = ["v4"] }
-chrono = { version = "0.4", features = ["serde"] }
 anyhow = "1"
 dirs = "5"
+jiff = { version = "1.1.1", default-features = false, features = ["std"] }
 libc = "0.2"
 sha2 = "0.10"
 rustls = { version = "0.23", default-features = false, features = ["std"] }

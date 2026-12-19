@@ -1,16 +1,16 @@
 #![cfg(unix)]
 
-use legirons::approval::{
+use legiron::approval::{
     ApprovalConfig, ApprovalCoordinator, ApprovalPrompt, ApprovalRequest, ApprovalState,
     CancelReason, OperatorDecision, UnavailableApprovalPrompt,
 };
-use legirons::console::OperatorServer;
-use legirons::events::{
+use legiron::console::OperatorServer;
+use legiron::events::{
     EnforcementManifest, Event, EventRecorder, EventSink, EventWriter, RunMetadata,
 };
-use legirons::policy::Action;
-use legirons::run_state::RunState;
-use legirons::supervisor::Supervisor;
+use legiron::policy::Action;
+use legiron::run_state::RunState;
+use legiron::supervisor::Supervisor;
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
@@ -37,8 +37,8 @@ struct Rig {
     _temp: TempDir,
     run_dir: PathBuf,
     recorder: EventRecorder,
-    client: legirons::approval::ApprovalClient,
-    resolver: legirons::approval::ApprovalResolver,
+    client: legiron::approval::ApprovalClient,
+    resolver: legiron::approval::ApprovalResolver,
     coordinator: ApprovalCoordinator,
     server: OperatorServer,
     host: String,
@@ -225,7 +225,7 @@ fn action(label: &str) -> Action {
     }
 }
 
-fn submit(rig: &Rig, label: &str) -> legirons::approval::ApprovalHandle {
+fn submit(rig: &Rig, label: &str) -> legiron::approval::ApprovalHandle {
     rig.client
         .submit(
             action(label),
@@ -701,7 +701,7 @@ fn shutdown_joins_server_and_bind_failure_happens_before_child_spawn() {
 }
 
 fn extract_operator_url(line: &str) -> &str {
-    line.strip_prefix("legirons: operator console: ")
+    line.strip_prefix("legiron: operator console: ")
         .unwrap()
         .trim()
 }
@@ -709,9 +709,10 @@ fn extract_operator_url(line: &str) -> &str {
 #[test]
 fn production_server_kills_real_run_records_final_exit_and_tears_down() {
     let home = TempDir::new().unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_ma"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_legiron"))
         .args(["run", "/bin/sh", "-c", "sleep 10"])
         .env("HOME", home.path())
+        .env_remove("XDG_STATE_HOME")
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
@@ -759,7 +760,7 @@ fn production_server_kills_real_run_records_final_exit_and_tears_down() {
     );
     assert!(TcpStream::connect_timeout(&address.into(), Duration::from_millis(200)).is_err());
 
-    let runs = home.path().join(".ma/runs");
+    let runs = home.path().join(".local/state/legiron/runs");
     let run_dir = fs::read_dir(runs).unwrap().next().unwrap().unwrap().path();
     let events = event_values(&run_dir);
     assert_eq!(events.last().unwrap()["type"], "process.exit");
@@ -925,7 +926,7 @@ fn assert_injected_start_failure_is_fully_finalized(console_failure: bool) {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .status,
-        legirons::run_state::RunStatus::Exited { .. }
+        legiron::run_state::RunStatus::Exited { .. }
     ));
     assert!(!run_dir.join("control.sock").exists());
     assert!(!run_dir.join("wrappers").exists());
@@ -967,9 +968,10 @@ fn production_web_approve_executes_bound_wrapper_action_exactly_once() {
     ));
     let path = std::env::join_paths(paths).unwrap();
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_ma"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_legiron"))
         .args(["run", "git", "push", "origin", "main"])
         .env("HOME", &home)
+        .env_remove("XDG_STATE_HOME")
         .env("PATH", path)
         .current_dir(&cwd)
         .stdout(Stdio::piped())
@@ -1053,7 +1055,7 @@ fn production_web_approve_executes_bound_wrapper_action_exactly_once() {
         )
     );
 
-    let run_dir = fs::read_dir(home.join(".ma/runs"))
+    let run_dir = fs::read_dir(home.join(".local/state/legiron/runs"))
         .unwrap()
         .next()
         .unwrap()

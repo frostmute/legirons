@@ -7,6 +7,7 @@ pub mod ipc;
 pub mod mcp;
 pub mod policy;
 pub mod run_state;
+pub mod runs;
 pub mod secrets;
 pub mod supervisor;
 pub mod wrappers;

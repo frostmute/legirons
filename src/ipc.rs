@@ -210,7 +210,7 @@ impl IpcServer {
         let policy = Arc::clone(&self.policy);
         let expected_uid = self.expected_uid;
         match thread::Builder::new()
-            .name("legirons-ipc".to_owned())
+            .name("legiron-ipc".to_owned())
             .spawn(move || {
                 while running.load(Ordering::Acquire) {
                     match listener.accept() {

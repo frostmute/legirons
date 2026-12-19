@@ -1,4 +1,4 @@
-//! Milestone 4.5 integration test plan & scaffold for Legirons MCP Proxy + Secret Broker.
+//! Integration tests for the LegIrons MCP proxy and credential broker.
 //!
 //! Run with:
 //!   cargo test --test milestone45 -- --test-threads=1
@@ -248,8 +248,8 @@ fn http(
 #[ignore = "helper process launched by acceptance tests"]
 fn m45_child_helper() {
     let dir = PathBuf::from(std::env::var_os("M45_DIR").unwrap());
-    let url = std::env::var("MA_MCP_URL").unwrap();
-    let token = std::env::var("MA_MCP_TOKEN").unwrap();
+    let url = std::env::var("LEGIRON_MCP_URL").unwrap();
+    let token = std::env::var("LEGIRON_MCP_TOKEN").unwrap();
     assert!(std::env::var_os("GITHUB_TOKEN").is_none());
     assert!(!url.is_empty() && !token.is_empty());
     fs::write(dir.join("ready"), "ready").unwrap();
@@ -314,7 +314,7 @@ struct Rig {
 
 impl Rig {
     fn policy(dir: &Path, upstream: &MockUpstreamMcpServer) -> PathBuf {
-        let path = dir.join("legirons.toml");
+        let path = dir.join("legiron.toml");
         fs::write(
             &path,
             format!(
@@ -348,7 +348,7 @@ deny = ["delete_repository"]
         let upstream = MockUpstreamMcpServer::start(SECRET);
         let policy = Self::policy(temp.path(), &upstream);
         fs::create_dir(temp.path().join("home")).unwrap();
-        let mut child = Command::new(env!("CARGO_BIN_EXE_ma"))
+        let mut child = Command::new(env!("CARGO_BIN_EXE_legiron"))
             .args(["run", "--policy"])
             .arg(policy)
             .arg(std::env::current_exe().unwrap())
@@ -359,6 +359,7 @@ deny = ["delete_repository"]
                 "--test-threads=1",
             ])
             .env("HOME", temp.path().join("home"))
+            .env_remove("XDG_STATE_HOME")
             .env("GITHUB_TOKEN", SECRET)
             .env("M45_DIR", temp.path())
             .current_dir(temp.path())
@@ -466,7 +467,7 @@ deny = ["delete_repository"]
     }
 
     fn run_dir(&self) -> PathBuf {
-        fs::read_dir(self.temp.path().join("home/.ma/runs"))
+        fs::read_dir(self.temp.path().join("home/.local/state/legiron/runs"))
             .unwrap()
             .next()
             .unwrap()
@@ -594,7 +595,7 @@ fn m45_tools_list_annotates_policy_badges_for_agent() {
         assert!(tool["description"]
             .as_str()
             .unwrap()
-            .contains(&format!("[legirons: {badge}]")));
+            .contains(&format!("[legiron: {badge}]")));
     }
     rig.finish();
 }
@@ -738,11 +739,12 @@ fn m45_missing_secret_fails_closed_and_manifest_labels_boundaries_honestly() {
     let policy = Rig::policy(temp.path(), &upstream);
     let marker = temp.path().join("spawned");
     fs::create_dir(temp.path().join("home")).unwrap();
-    let status = Command::new(env!("CARGO_BIN_EXE_ma"))
+    let status = Command::new(env!("CARGO_BIN_EXE_legiron"))
         .args(["run", "--policy"])
         .arg(policy)
         .args(["sh", "-c", "touch \"$M45_MARKER\""])
         .env("HOME", temp.path().join("home"))
+        .env_remove("XDG_STATE_HOME")
         .env("M45_MARKER", &marker)
         .env_remove("GITHUB_TOKEN")
         .current_dir(temp.path())
@@ -785,11 +787,12 @@ fn invalid_upstream_urls_fail_before_child_spawn() {
             ),
         )
         .unwrap();
-        let output = Command::new(env!("CARGO_BIN_EXE_ma"))
+        let output = Command::new(env!("CARGO_BIN_EXE_legiron"))
             .args(["run", "--policy"])
             .arg(policy)
             .args(["sh", "-c", "touch \"$M45_MARKER\""])
             .env("HOME", temp.path())
+            .env_remove("XDG_STATE_HOME")
             .env("M45_MARKER", &marker)
             .output()
             .unwrap();

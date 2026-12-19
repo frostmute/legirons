@@ -1,17 +1,17 @@
 #![cfg(unix)]
 
-use legirons::approval::{
+use legiron::approval::{
     ApprovalConfig, ApprovalCoordinator, ApprovalPrompt, ApprovalRequest, ApprovalState,
     CancelReason, OperatorDecision, ResolveError, UnavailableApprovalPrompt,
 };
-use legirons::control::{AuthorizationGate, RunControl};
-use legirons::events::{
+use legiron::control::{AuthorizationGate, RunControl};
+use legiron::events::{
     EnforcementManifest, Event, EventRecorder, EventSink, EventWriter, OperatorSource,
     RunKillSource, RunMetadata,
 };
-use legirons::ipc::{connect_and_request, IpcServer};
-use legirons::policy::Action;
-use legirons::run_state::{RunState, MAX_LIVE_ACTIVITY};
+use legiron::ipc::{connect_and_request, IpcServer};
+use legiron::policy::Action;
+use legiron::run_state::{RunState, MAX_LIVE_ACTIVITY};
 use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -145,9 +145,9 @@ fn action(label: &str) -> Action {
 }
 
 fn submit(
-    client: &legirons::approval::ApprovalClient,
+    client: &legiron::approval::ApprovalClient,
     label: &str,
-) -> legirons::approval::ApprovalHandle {
+) -> legiron::approval::ApprovalHandle {
     client
         .submit(
             action(label),
@@ -159,7 +159,7 @@ fn submit(
 }
 
 fn wait_active(
-    resolver: &legirons::approval::ApprovalResolver,
+    resolver: &legiron::approval::ApprovalResolver,
     timeout: Duration,
 ) -> ApprovalRequest {
     let deadline = Instant::now() + timeout;
@@ -626,12 +626,12 @@ fn live_state_tracks_running_kill_requested_and_exit() {
         assert_eq!(snapshot.pid, Some(42));
         assert!(matches!(
             snapshot.status,
-            legirons::run_state::RunStatus::Running
+            legiron::run_state::RunStatus::Running
         ));
     }
     recorder
         .emit(Event::RunKillRequested {
-            source: legirons::events::RunKillSource::Web,
+            source: legiron::events::RunKillSource::Web,
             approval_id: None,
         })
         .unwrap();
@@ -640,7 +640,7 @@ fn live_state_tracks_running_kill_requested_and_exit() {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .status,
-        legirons::run_state::RunStatus::KillRequested
+        legiron::run_state::RunStatus::KillRequested
     ));
     recorder
         .emit(Event::ProcessExit {
@@ -654,7 +654,7 @@ fn live_state_tracks_running_kill_requested_and_exit() {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .status,
-        legirons::run_state::RunStatus::Exited {
+        legiron::run_state::RunStatus::Exited {
             ref status,
             exit_code: None
         } if status == "signaled"
@@ -738,8 +738,8 @@ fn assert_kill_survives_failing_prompt_end(source: OperatorSource, web: bool) {
     assert_eq!(
         values[run_kill]["source"],
         serde_json::to_value(match source {
-            OperatorSource::Terminal => legirons::events::RunKillSource::Terminal,
-            OperatorSource::Web => legirons::events::RunKillSource::Web,
+            OperatorSource::Terminal => legiron::events::RunKillSource::Terminal,
+            OperatorSource::Web => legiron::events::RunKillSource::Web,
         })
         .unwrap()
     );
