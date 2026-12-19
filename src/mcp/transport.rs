@@ -601,14 +601,48 @@ mod tests {
         use std::io::Write;
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let mut stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-        let (_peer, _) = listener.accept().unwrap();
+        let (peer, _) = listener.accept().unwrap();
+        // Disable TCP send/receive buffer auto-tuning so filling the loopback
+        // buffers stays deterministically saturated until the peer reads.
+        let buf_size: libc::c_int = 4096;
+        for (fd, opt) in [
+            (stream.as_raw_fd(), libc::SO_SNDBUF),
+            (peer.as_raw_fd(), libc::SO_RCVBUF),
+        ] {
+            let rc = unsafe {
+                libc::setsockopt(
+                    fd,
+                    libc::SOL_SOCKET,
+                    opt,
+                    (&buf_size as *const libc::c_int).cast(),
+                    std::mem::size_of_val(&buf_size) as libc::socklen_t,
+                )
+            };
+            assert_eq!(rc, 0, "setsockopt failed: {}", io::Error::last_os_error());
+        }
         stream.set_nonblocking(true).unwrap();
-        let filler = [b'x'; 65536];
+        let filler = [b'x'; 4096];
+        let mut settled = 0;
         loop {
-            match stream.write(&filler) {
-                Ok(_) => {}
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
-                Err(error) => panic!("could not fill socket send buffer: {error}"),
+            let mut wrote_any = false;
+            for chunk in [filler.as_slice(), &filler[..256], &filler[..1]] {
+                loop {
+                    match stream.write(chunk) {
+                        Ok(0) => break,
+                        Ok(_) => wrote_any = true,
+                        Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                        Err(error) => panic!("could not fill socket send buffer: {error}"),
+                    }
+                }
+            }
+            if wrote_any {
+                settled = 0;
+            } else {
+                settled += 1;
+                if settled >= 3 {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(10));
             }
         }
         stream.set_nonblocking(false).unwrap();
@@ -620,19 +654,22 @@ mod tests {
             cancelled: Arc::new(Cancellation::default()),
             gate: gate.clone(),
         };
-        transport.buffers().output()[..3].copy_from_slice(b"GET");
+        let payload = [b'G'; 1024];
+        transport.buffers().output()[..payload.len()].copy_from_slice(&payload);
         let (done, result) = mpsc::channel();
         let worker = thread::spawn(move || {
-            let _ = done.send(
-                transport
-                    .transmit_output(3, NextTimeout::default())
-                    .is_err(),
-            );
+            let _ = done.send(transport.transmit_output(payload.len(), NextTimeout::default()));
         });
         thread::sleep(Duration::from_millis(50));
-        assert!(matches!(result.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        if let Ok(early) = result.try_recv() {
+            panic!("transmit_output returned before gate.close(): {early:?}");
+        }
         gate.close();
-        assert_eq!(result.recv_timeout(Duration::from_millis(500)), Ok(true));
+        assert!(matches!(
+            result.recv_timeout(Duration::from_millis(500)),
+            Ok(Err(_))
+        ));
         worker.join().unwrap();
+        drop(peer);
     }
 }
