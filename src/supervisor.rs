@@ -353,7 +353,7 @@ impl Supervisor {
             command: redact(command),
             args: args.iter().map(|arg| redact(arg)).collect(),
             cwd: redact(cwd),
-            start_ts: chrono::Utc::now().to_rfc3339(),
+            start_ts: jiff::Timestamp::now().to_string(),
             enforcement,
         };
         events

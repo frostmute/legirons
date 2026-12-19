@@ -1,5 +1,4 @@
 use anyhow::{anyhow, Context, Result};
-use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use std::fs::{self, File, OpenOptions};
 use std::io::Read;
@@ -362,10 +361,10 @@ fn read_run_timestamp(run_dir: &Path, dir_meta: &fs::Metadata) -> SystemTime {
     let Some(start_ts) = parsed.start_ts else {
         return fallback;
     };
-    let Ok(dt) = DateTime::parse_from_rfc3339(&start_ts) else {
+    let Ok(dt) = start_ts.parse::<jiff::Timestamp>() else {
         return fallback;
     };
-    SystemTime::from(dt.with_timezone(&Utc))
+    SystemTime::try_from(dt).unwrap_or(fallback)
 }
 
 fn remove_run_dir(candidate: &Candidate) -> std::result::Result<(), String> {
@@ -456,10 +455,8 @@ mod tests {
             &Uuid::new_v4().to_string(),
             "2026-12-17T00:00:00Z",
         );
-        let now: SystemTime = DateTime::parse_from_rfc3339("2026-12-18T00:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc)
-            .into();
+        let now = SystemTime::try_from("2026-12-18T00:00:00Z".parse::<jiff::Timestamp>().unwrap())
+            .unwrap();
 
         let dry = prune_runs(
             temp.path(),
