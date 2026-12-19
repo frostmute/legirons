@@ -1,0 +1,689 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="description" content="LegIrons — unprivileged Unix supervisor for cooperative Git/MCP policy mediation, one-shot human approvals, durable local audit logs, and original process-group cleanup. Scope, not marketing.">
+  <title>LegIrons — Put local agents in irons.</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230b0e0d'/%3E%3Ccircle cx='12' cy='16' r='6.5' fill='none' stroke='%2369d2c4' stroke-width='2.6'/%3E%3Ccircle cx='20' cy='16' r='6.5' fill='none' stroke='%23f2f4ee' stroke-width='2.6'/%3E%3C/svg%3E">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <!-- Ambient fixed layers -->
+  <div class="ambient" aria-hidden="true">
+    <canvas id="field-canvas"></canvas>
+    <div class="ambient__glow ambient__glow--teal"></div>
+    <div class="ambient__glow ambient__glow--amber"></div>
+    <div class="ambient__grid"></div>
+    <div class="ambient__vignette"></div>
+  </div>
+
+  <!-- Floating glass pill header -->
+  <header class="nav-shell">
+    <nav class="nav-pill" aria-label="Primary">
+      <a class="brand" href="#top">
+        <svg class="brand__mark" viewBox="0 0 36 24" width="28" height="19" fill="none" aria-hidden="true">
+          <rect x="2" y="4" width="16" height="16" rx="8" stroke="var(--enforced)" stroke-width="2.6"/>
+          <rect x="18" y="4" width="16" height="16" rx="8" stroke="var(--ink)" stroke-width="2.6"/>
+          <path d="M12.5 12H23.5" stroke="var(--cooperative)" stroke-width="2.6" stroke-linecap="round"/>
+        </svg>
+        <span class="brand__name">LEGIRONS</span>
+      </a>
+
+      <div class="nav-links" id="nav-links">
+        <a href="#live-gate">Live Gate</a>
+        <a href="#manifest">Boundary</a>
+        <a href="#architecture">Architecture</a>
+        <a href="#quickstart">Quickstart</a>
+        <a href="#roadmap">Roadmap</a>
+      </div>
+
+      <div class="nav-actions">
+        <a class="nav-tag" href="https://github.com/frostmute/legirons/releases/tag/v0.1.0" target="_blank" rel="noreferrer">
+          <span class="pulse-dot" aria-hidden="true"></span>
+          v0.1.0
+        </a>
+        <a class="nav-cta" href="#quickstart">Install</a>
+        <button class="nav-toggle" id="nav-toggle" type="button" aria-expanded="false" aria-controls="mobile-menu" aria-label="Open menu">
+          <span></span><span></span>
+        </button>
+      </div>
+    </nav>
+
+    <div class="mobile-menu" id="mobile-menu" hidden>
+      <a href="#live-gate">Live Gate</a>
+      <a href="#manifest">Boundary</a>
+      <a href="#architecture">Architecture</a>
+      <a href="#quickstart">Quickstart</a>
+      <a href="#roadmap">Roadmap</a>
+      <a class="mobile-menu__cta" href="#quickstart">Install v0.1.0</a>
+    </div>
+  </header>
+
+  <main id="main">
+    <!-- HERO -->
+    <section class="hero" id="top">
+      <div class="hero__inner">
+        <div class="hero__badge hero-in hero-in--0">
+          <span class="pulse-dot pulse-dot--teal" aria-hidden="true"></span>
+          <span>Scope, not marketing</span>
+          <span class="hero__badge-sep" aria-hidden="true">/</span>
+          <span class="mono">Linux &middot; Rust 1.100 &middot; MIT OR Apache-2.0</span>
+        </div>
+
+        <h1 class="hero__title hero-in hero-in--1">
+          Put local agents<br>
+          <span class="hero__title-accent">in irons.</span>
+        </h1>
+
+        <p class="hero__lede hero-in hero-in--2">
+          An unprivileged Unix supervisor for AI coding agents. It cooperatively mediates Git and MCP tool calls, pauses destructive actions for one-shot human approval, writes durable <code>events.jsonl</code> logs, and terminates the original process group — <strong>without pretending to be a sandbox.</strong>
+        </p>
+
+        <div class="hero__actions hero-in hero-in--3">
+          <a class="btn btn--primary" href="#live-gate">
+            <span>Try the live gate</span>
+            <svg viewBox="0 0 20 20" width="16" height="16" fill="none" aria-hidden="true"><path d="M4 10h12m0 0l-4.5-4.5M16 10l-4.5 4.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </a>
+          <button class="btn btn--ghost" type="button" data-copy="cargo build --locked --release">
+            <span class="mono">$ cargo build --locked --release</span>
+            <svg class="icon-copy" viewBox="0 0 20 20" width="15" height="15" fill="none" aria-hidden="true"><rect x="7" y="7" width="9" height="9" rx="2" stroke="currentColor" stroke-width="1.6"/><path d="M13 7V5.5A1.5 1.5 0 0 0 11.5 4h-6A1.5 1.5 0 0 0 4 5.5v6A1.5 1.5 0 0 0 5.5 13H7" stroke="currentColor" stroke-width="1.6"/></svg>
+          </button>
+        </div>
+
+        <div class="hero__signals hero-in hero-in--4" aria-label="Core enforcement levels">
+          <div class="signal-chip">
+            <span class="level-dot level-dot--enforced"></span>
+            <span class="mono">ENFORCED</span>
+            <span class="signal-chip__desc">Process group &amp; env scrub</span>
+          </div>
+          <div class="signal-chip">
+            <span class="level-dot level-dot--cooperative"></span>
+            <span class="mono">COOPERATIVE</span>
+            <span class="signal-chip__desc">Git PATH wrapper &amp; MCP proxy</span>
+          </div>
+          <div class="signal-chip">
+            <span class="level-dot level-dot--observe"></span>
+            <span class="mono">OBSERVE</span>
+            <span class="signal-chip__desc">O_APPEND + sync_data JSONL</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Coordinate metadata rail -->
+      <div class="hero__rail mono" aria-hidden="true">
+        <span>PGID // SETPGID(0,0)</span>
+        <span class="hero__scroll">SCROLL &darr;</span>
+        <span>127.0.0.1:&lt;EPHEMERAL&gt;/#TOKEN</span>
+      </div>
+    </section>
+
+    <!-- INTERACTIVE LIVE GATE -->
+    <section class="section live-gate" id="live-gate">
+      <div class="container">
+        <div class="section-head reveal">
+          <div>
+            <p class="eyebrow">01 &mdash; Interactive simulation</p>
+            <h2>Feel the one-shot gate before you compile.</h2>
+          </div>
+          <p class="section-sub">
+            Fire a managed command or MCP tool call below. Approve once, deny, or kill the run from either the terminal or the operator console &mdash; first valid transition wins.
+          </p>
+        </div>
+
+        <div class="action-bar" role="group" aria-label="Trigger simulated agent actions">
+          <button class="trigger-btn" type="button" data-action="git-status">
+            <span class="badge badge--allow">ALLOW</span>
+            <code>git status</code>
+          </button>
+          <button class="trigger-btn is-active" type="button" data-action="git-push">
+            <span class="badge badge--approval">APPROVE</span>
+            <code>git push origin main</code>
+          </button>
+          <button class="trigger-btn" type="button" data-action="mcp-merge">
+            <span class="badge badge--approval">APPROVE</span>
+            <code>github / merge_pull_request</code>
+          </button>
+          <button class="trigger-btn" type="button" data-action="mcp-delete">
+            <span class="badge badge--deny">DENY</span>
+            <code>stripe / delete_customer</code>
+          </button>
+          <button class="trigger-reset" type="button" id="sim-reset" title="Reset simulation">Reset</button>
+        </div>
+
+        <div class="cockpit">
+          <!-- Left: Terminal + Durable JSONL -->
+          <div class="cockpit__panel cockpit__terminal">
+            <div class="chrome">
+              <div class="chrome__dots" aria-hidden="true"><span></span><span></span><span></span></div>
+              <span class="chrome__title mono">tty0 &mdash; legiron run --policy ./legiron.toml claude</span>
+              <span class="chrome__pill mono" id="sim-term-state">RUNNING</span>
+            </div>
+
+            <div class="terminal-body mono" id="sim-terminal" aria-live="polite">
+              <!-- Populated by app.js -->
+            </div>
+
+            <div class="terminal-keys mono" aria-label="Terminal approval shortcuts">
+              <span class="terminal-keys__hint">PTY keys:</span>
+              <button type="button" class="key-btn key-btn--approve" data-resolve="approve" data-source="terminal" id="term-approve" disabled>[a] approve once</button>
+              <button type="button" class="key-btn key-btn--deny" data-resolve="deny" data-source="terminal" id="term-deny" disabled>[d] deny</button>
+              <button type="button" class="key-btn key-btn--kill" data-resolve="kill" data-source="terminal" id="term-kill">[k] kill run</button>
+            </div>
+          </div>
+
+          <!-- Right: Authentic LegIrons Operator Console -->
+          <div class="cockpit__panel cockpit__console">
+            <div class="chrome chrome--console">
+              <span class="chrome__url mono">http://127.0.0.1:41932/<span class="muted">#token=8f3c…a10e</span></span>
+              <span class="conn-badge mono" id="sim-conn">
+                <span class="conn-badge__dot" aria-hidden="true"></span>
+                <span id="sim-conn-label">LIVE</span>
+              </span>
+            </div>
+
+            <div class="console-grid">
+              <div class="console-meta mono">
+                <div><span class="label">RUN ID</span><span id="sim-run-id">f9b2c1a4-7e10-4c93</span></div>
+                <div><span class="label">PGID</span><span id="sim-pgid">48291</span></div>
+                <div><span class="label">AUDIT WRITER</span><span class="ok">healthy (sync_data)</span></div>
+                <div><span class="label">SOURCE WINNER</span><span id="sim-winner">&mdash;</span></div>
+              </div>
+
+              <div class="console-approval" id="sim-approval-card">
+                <div class="console-approval__head">
+                  <span class="eyebrow eyebrow--compact">Active Approval</span>
+                  <span class="mono timer-pill" id="sim-timer">TTL 05:00</span>
+                </div>
+                <div id="sim-approval-body">
+                  <!-- Populated by app.js -->
+                </div>
+                <div class="console-approval__actions">
+                  <button type="button" class="cbtn cbtn--approve" data-resolve="approve" data-source="web" id="web-approve" disabled>Approve Once</button>
+                  <button type="button" class="cbtn cbtn--deny" data-resolve="deny" data-source="web" id="web-deny" disabled>Deny</button>
+                  <button type="button" class="cbtn cbtn--kill" data-resolve="kill" data-source="web" id="web-kill">Kill Run</button>
+                </div>
+              </div>
+
+              <div class="console-log">
+                <div class="console-log__head">
+                  <span class="eyebrow eyebrow--compact">events.jsonl &mdash; causal ordering</span>
+                  <span class="mono dim" id="sim-event-count">0 events</span>
+                </div>
+                <ol class="event-stream mono" id="sim-events" aria-live="polite">
+                  <!-- Populated by app.js -->
+                </ol>
+              </div>
+            </div>
+          </div>
+        </div>
+        <p class="sim-footnote mono">Interactive illustration modeled on <code>src/approval.rs</code>, <code>src/console.rs</code>, and <code>src/events.rs</code>. Runs locally in your browser &mdash; no network calls.</p>
+      </div>
+    </section>
+
+    <!-- ENFORCEMENT MANIFEST -->
+    <section class="section manifest-section" id="manifest">
+      <div class="container">
+        <div class="editorial-split">
+          <div class="editorial-split__sticky reveal">
+            <p class="eyebrow">02 &mdash; Exact enforcement manifest</p>
+            <h2>Every run stamps its real boundary in <code>metadata.json</code>.</h2>
+            <p class="section-sub">
+              Most agent guardrails blur visibility with containment. LegIrons refuses to. Every capability is labeled <strong>Observe</strong>, <strong>Cooperative</strong>, or <strong>Enforced</strong> &mdash; with its exact OS mechanism and scope.
+            </p>
+            <div class="filter-pills" role="tablist" aria-label="Filter capabilities by enforcement level">
+              <button class="filter-pill is-active" type="button" role="tab" aria-selected="true" data-filter="all">All (6)</button>
+              <button class="filter-pill" type="button" role="tab" aria-selected="false" data-filter="enforced">Enforced (3)</button>
+              <button class="filter-pill" type="button" role="tab" aria-selected="false" data-filter="cooperative">Cooperative (2)</button>
+              <button class="filter-pill" type="button" role="tab" aria-selected="false" data-filter="observe">Observe (1)</button>
+            </div>
+          </div>
+
+          <div class="manifest-grid" id="manifest-grid">
+            <article class="mcard reveal" data-level="enforced">
+              <div class="mcard__top">
+                <span class="mcard__num mono">01</span>
+                <span class="level-badge level-badge--enforced">Enforced</span>
+              </div>
+              <h3>Process lifecycle</h3>
+              <p class="mcard__mech mono">direct_child_launch_wait</p>
+              <p class="mcard__scope">Launches the root child with <code>setpgid</code>, forwards <code>SIGINT</code>/<code>SIGTERM</code>, and preserves exit statuses 130/143.</p>
+            </article>
+
+            <article class="mcard reveal" data-level="enforced">
+              <div class="mcard__top">
+                <span class="mcard__num mono">02</span>
+                <span class="level-badge level-badge--enforced">Enforced</span>
+              </div>
+              <h3>Process-group cleanup</h3>
+              <p class="mcard__mech mono">unix_process_group_signaling</p>
+              <p class="mcard__scope">Terminates members remaining in the exact saved original PGID via bounded <code>TERM</code> &rarr; <code>KILL</code> escalation. Never crawls PIDs.</p>
+            </article>
+
+            <article class="mcard reveal" data-level="enforced">
+              <div class="mcard__top">
+                <span class="mcard__num mono">03</span>
+                <span class="level-badge level-badge--enforced">Enforced</span>
+              </div>
+              <h3>Credential broker</h3>
+              <p class="mcard__mech mono">supervisor_env_scrub_inject</p>
+              <p class="mcard__scope">Loads configured secrets into zeroizing memory, scrubs env vars from child before spawn, and injects bearer auth upstream. No filesystem isolation.</p>
+            </article>
+
+            <article class="mcard reveal" data-level="cooperative">
+              <div class="mcard__top">
+                <span class="mcard__num mono">04</span>
+                <span class="level-badge level-badge--cooperative">Cooperative</span>
+              </div>
+              <h3>Git policy wrapper</h3>
+              <p class="mcard__mech mono">managed_path_wrapper</p>
+              <p class="mcard__scope">Private <code>wrappers/git</code> symlink prepended to child <code>PATH</code>. Evaluates normalized commands and binds one-shot approvals to canonical executable, argv, and cwd.</p>
+            </article>
+
+            <article class="mcard reveal" data-level="cooperative">
+              <div class="mcard__top">
+                <span class="mcard__num mono">05</span>
+                <span class="level-badge level-badge--cooperative">Cooperative</span>
+              </div>
+              <h3>MCP HTTP proxy</h3>
+              <p class="mcard__mech mono">loopback_http_proxy</p>
+              <p class="mcard__scope">Streamable HTTP proxy at <code>LEGIRON_MCP_URL/&lt;server&gt;</code> with canonical JSON arg hashing, cancellable DNS helper, and HTTPS-only upstream validation.</p>
+            </article>
+
+            <article class="mcard reveal" data-level="observe">
+              <div class="mcard__top">
+                <span class="mcard__num mono">06</span>
+                <span class="level-badge level-badge--observe">Observe</span>
+              </div>
+              <h3>Durable audit log</h3>
+              <p class="mcard__mech mono">local_jsonl</p>
+              <p class="mcard__scope">Exclusively created <code>0600</code> file with one retained <code>O_APPEND</code> descriptor and per-event <code>sync_data</code>. Writer failure permanently poisons subsequent actions closed.</p>
+            </article>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- INTERACTIVE ARCHITECTURE DIAGRAM -->
+    <section class="section arch-section" id="architecture">
+      <div class="container">
+        <div class="section-head reveal">
+          <div>
+            <p class="eyebrow">03 &mdash; Signal &amp; control topology</p>
+            <h2>One binary. Zero daemon. Fail-closed by construction.</h2>
+          </div>
+          <p class="section-sub">Click any component in the diagram to inspect the exact guarantee, failure behavior, and Rust module behind it.</p>
+        </div>
+
+        <div class="arch-layout">
+          <div class="arch-canvas-wrap reveal">
+            <svg class="arch-svg" viewBox="0 0 820 430" role="img" aria-label="LegIrons runtime architecture diagram">
+              <defs>
+                <filter id="glow-teal" x="-30%" y="-30%" width="160%" height="160%">
+                  <feGaussianBlur stdDeviation="4" result="b"/>
+                  <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+                </filter>
+                <marker id="arrow-teal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M0 1 L8 5 L0 9 z" fill="#69d2c4"/>
+                </marker>
+                <marker id="arrow-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M0 1 L8 5 L0 9 z" fill="#f4bd61"/>
+                </marker>
+                <marker id="arrow-steel" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M0 1 L8 5 L0 9 z" fill="#aab1b8"/>
+                </marker>
+              </defs>
+
+              <!-- Outer Supervisor Frame -->
+              <rect x="18" y="18" width="784" height="394" rx="18" fill="rgba(16,22,20,0.75)" stroke="#2c3833" stroke-width="1.5" stroke-dasharray="6 5"/>
+              <text x="40" y="46" class="svg-label">LEGIRON SUPERVISOR &mdash; UNPRIVILEGED SAME-UID PROCESS</text>
+
+              <!-- Connecting paths -->
+              <!-- Child -> Git wrapper -->
+              <path class="flow-line flow-line--amber" d="M 190 156 L 268 112" marker-end="url(#arrow-amber)"/>
+              <!-- Child -> MCP proxy -->
+              <path class="flow-line flow-line--amber" d="M 190 198 L 268 242" marker-end="url(#arrow-amber)"/>
+              <!-- Git wrapper -> Coordinator -->
+              <path class="flow-line flow-line--teal" d="M 454 112 L 520 154" marker-end="url(#arrow-teal)"/>
+              <!-- MCP proxy -> Coordinator -->
+              <path class="flow-line flow-line--teal" d="M 454 242 L 520 200" marker-end="url(#arrow-teal)"/>
+              <!-- Coordinator -> Audit -->
+              <path class="flow-line flow-line--steel" d="M 628 232 L 628 302" marker-end="url(#arrow-steel)"/>
+              <!-- Child -> Cleanup -->
+              <path class="flow-line flow-line--teal" d="M 110 232 L 110 302" marker-end="url(#arrow-teal)"/>
+              <!-- Cleanup -> Audit -->
+              <path class="flow-line flow-line--steel" d="M 218 344 L 516 344" marker-end="url(#arrow-steel)"/>
+              <!-- MCP proxy -> Upstream -->
+              <path class="flow-line flow-line--amber" d="M 361 268 L 361 300" marker-end="url(#arrow-amber)"/>
+
+              <!-- Animated pulse dots -->
+              <circle r="3.5" fill="#f4bd61" filter="url(#glow-teal)">
+                <animateMotion dur="3.4s" repeatCount="indefinite" path="M 190 156 L 268 112"/>
+              </circle>
+              <circle r="3.5" fill="#f4bd61" filter="url(#glow-teal)">
+                <animateMotion dur="3.8s" begin="0.8s" repeatCount="indefinite" path="M 190 198 L 268 242"/>
+              </circle>
+              <circle r="3.5" fill="#69d2c4" filter="url(#glow-teal)">
+                <animateMotion dur="3.2s" begin="0.4s" repeatCount="indefinite" path="M 454 112 L 520 154"/>
+              </circle>
+              <circle r="3.5" fill="#69d2c4" filter="url(#glow-teal)">
+                <animateMotion dur="3.2s" begin="1.6s" repeatCount="indefinite" path="M 454 242 L 520 200"/>
+              </circle>
+              <circle r="3" fill="#aab1b8">
+                <animateMotion dur="3.6s" begin="0.9s" repeatCount="indefinite" path="M 628 232 L 628 302"/>
+              </circle>
+
+              <!-- Nodes -->
+              <g class="arch-node is-selected" data-node="child" tabindex="0" role="button" aria-label="Inspect Supervised Child node">
+                <rect x="38" y="128" width="152" height="104" rx="12" fill="#141c19" stroke="#69d2c4" stroke-width="1.6"/>
+                <text x="54" y="156" class="node-kicker node-kicker--teal">PGID ROOT</text>
+                <text x="54" y="182" class="node-title">Agent Child</text>
+                <text x="54" y="204" class="node-sub">claude / codex / sh</text>
+                <text x="54" y="220" class="node-sub">scrubbed env + PATH</text>
+              </g>
+
+              <g class="arch-node" data-node="git" tabindex="0" role="button" aria-label="Inspect Git Wrapper node">
+                <rect x="268" y="68" width="186" height="88" rx="12" fill="#181611" stroke="#f4bd61" stroke-width="1.5"/>
+                <text x="284" y="95" class="node-kicker node-kicker--amber">COOPERATIVE</text>
+                <text x="284" y="119" class="node-title">wrappers/git</text>
+                <text x="284" y="140" class="node-sub">SO_PEERCRED + token IPC</text>
+              </g>
+
+              <g class="arch-node" data-node="mcp" tabindex="0" role="button" aria-label="Inspect MCP Proxy node">
+                <rect x="268" y="182" width="186" height="86" rx="12" fill="#181611" stroke="#f4bd61" stroke-width="1.5"/>
+                <text x="284" y="209" class="node-kicker node-kicker--amber">COOPERATIVE</text>
+                <text x="284" y="233" class="node-title">Loopback MCP Proxy</text>
+                <text x="284" y="254" class="node-sub">SHA-256 args + bearer inject</text>
+              </g>
+
+              <g class="arch-node" data-node="dns" tabindex="0" role="button" aria-label="Inspect Resolver Helper node">
+                <rect x="268" y="302" width="186" height="84" rx="12" fill="#141c19" stroke="#46534d" stroke-width="1.4"/>
+                <text x="284" y="328" class="node-kicker">CANCELLABLE</text>
+                <text x="284" y="352" class="node-title">DNS Helper + HTTPS</text>
+                <text x="284" y="373" class="node-sub">no redirects &middot; no env proxy</text>
+              </g>
+
+              <g class="arch-node" data-node="coordinator" tabindex="0" role="button" aria-label="Inspect Approval Coordinator node">
+                <rect x="520" y="122" width="256" height="110" rx="12" fill="#141c19" stroke="#69d2c4" stroke-width="1.6"/>
+                <text x="538" y="150" class="node-kicker node-kicker--teal">FIFO &middot; FIRST-WINNER</text>
+                <text x="538" y="176" class="node-title">ApprovalCoordinator</text>
+                <text x="538" y="198" class="node-sub">/dev/tty (TCIFLUSH + job control)</text>
+                <text x="538" y="216" class="node-sub">127.0.0.1 console (#token= Bearer)</text>
+              </g>
+
+              <g class="arch-node" data-node="cleanup" tabindex="0" role="button" aria-label="Inspect PGID Cleanup node">
+                <rect x="38" y="302" width="180" height="84" rx="12" fill="#141c19" stroke="#69d2c4" stroke-width="1.5"/>
+                <text x="54" y="328" class="node-kicker node-kicker--teal">ENFORCED (PGID)</text>
+                <text x="54" y="352" class="node-title">TERM &rarr; KILL Sweep</text>
+                <text x="54" y="373" class="node-sub">kill(-pgid) &middot; bounded</text>
+              </g>
+
+              <g class="arch-node" data-node="audit" tabindex="0" role="button" aria-label="Inspect Audit Log node">
+                <rect x="516" y="302" width="260" height="84" rx="12" fill="#141718" stroke="#aab1b8" stroke-width="1.5"/>
+                <text x="534" y="328" class="node-kicker node-kicker--steel">OBSERVE &middot; 0600</text>
+                <text x="534" y="352" class="node-title">events.jsonl + metadata</text>
+                <text x="534" y="373" class="node-sub">retained O_APPEND &middot; sync_data</text>
+              </g>
+            </svg>
+          </div>
+
+          <aside class="arch-inspector reveal" id="arch-inspector" aria-live="polite">
+            <div class="inspector__head">
+              <span class="level-badge level-badge--enforced" id="insp-badge">Enforced (PGID)</span>
+              <code class="mono inspector__file" id="insp-file">src/supervisor.rs</code>
+            </div>
+            <h3 id="insp-title">Agent Child (PGID Root)</h3>
+            <p id="insp-body">Launched in a fresh Unix process group using <code>setpgid</code> semantics with scrubbed secrets and a private <code>wrappers/</code> directory prepended to <code>PATH</code>. Signals <code>SIGINT</code> and <code>SIGTERM</code> forward cleanly to that exact group.</p>
+            <div class="inspector__facts" id="insp-facts">
+              <div><span class="label">FAIL BEHAVIOR</span><span>Exit codes 130 / 143 preserved; unexpected launch error fails closed</span></div>
+              <div><span class="label">LIMITATION</span><span>Runs as the same UID; deliberate <code>setsid</code> escapes the original PGID</span></div>
+            </div>
+          </aside>
+        </div>
+      </div>
+    </section>
+
+    <!-- HONEST SPLIT: GUARANTEED VS NOT -->
+    <section class="section split-section">
+      <div class="container">
+        <div class="section-head reveal">
+          <div>
+            <p class="eyebrow">04 &mdash; The anti-hype contract</p>
+            <h2>What it guarantees. What it refuses to fake.</h2>
+          </div>
+          <p class="section-sub">A same-UID userspace supervisor cannot contain a malicious same-UID process. Here is the line, drawn in steel.</p>
+        </div>
+
+        <div class="truth-grid">
+          <div class="truth-card truth-card--yes reveal">
+            <div class="truth-card__head">
+              <span class="truth-icon" aria-hidden="true">&#10003;</span>
+              <h3>Guaranteed today (within scope)</h3>
+            </div>
+            <ul>
+              <li><span>One-shot FIFO approvals bound to exact canonical executable, argv, cwd (Git) or sorted canonical JSON SHA-256 (MCP).</span></li>
+              <li><span><code>TCIFLUSH</code> before every terminal prompt so prewritten <code>a\n</code> cannot sneak past the gate.</span></li>
+              <li><span>Durable causal order: <code>approval.approved</code> &rarr; <code>sync_data</code> &rarr; <code>tool.allow</code> &rarr; <code>sync_data</code> &rarr; authorization returned.</span></li>
+              <li><span>Exclusive <code>0700</code> / <code>0600</code> no-follow run leaves, retained <code>O_APPEND</code> event fd, and non-recursive cleanup / <code>runs prune</code>.</span></li>
+              <li><span>Constant-time bearer checks, exact loopback <code>Origin</code>/<code>Host</code> validation, and <code>SO_PEERCRED</code> / <code>getpeereid</code> peer checks.</span></li>
+              <li><span>Scrubbed env vars kept in zeroizing memory and literal redaction for secrets &ge; 8 bytes in metadata, events, and prompts.</span></li>
+            </ul>
+          </div>
+
+          <div class="truth-card truth-card--no reveal">
+            <div class="truth-card__head">
+              <span class="truth-icon" aria-hidden="true">&times;</span>
+              <h3>Explicitly out of scope (v0.1.0)</h3>
+            </div>
+            <ul>
+              <li><span>Absolute paths (<code>/usr/bin/git</code>), modified child <code>PATH</code>, Git aliases, or alternate binaries bypassing the wrapper.</span></li>
+              <li><span>MCP clients connecting straight to the internet instead of routing through <code>LEGIRON_MCP_URL</code>.</span></li>
+              <li><span>Descendants escaping cleanup via <code>setsid</code> or changing process groups (proven by an actual regression test).</span></li>
+              <li><span>Tamper-proof or always-discoverable audit files against same-UID unlink, rename, or direct inode mutation.</span></li>
+              <li><span>Short (&lt; 8 byte), encoded, transformed, or unknown secrets &mdash; or child stdout/stderr and upstream responses.</span></li>
+              <li><span>Rollback of upstream bytes already delivered before Kill, or protection from root / kernel compromise.</span></li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- QUICKSTART + POLICY -->
+    <section class="section quickstart-section" id="quickstart">
+      <div class="container">
+        <div class="section-head reveal">
+          <div>
+            <p class="eyebrow">05 &mdash; Quickstart &amp; policy</p>
+            <h2>Compile once. Supervise anything.</h2>
+          </div>
+          <p class="section-sub">Requires Linux (macOS/WSL deferred until after v1.0) and Rust <code>1.100.0</code>. Zero runtime dependencies, zero Node, zero daemon.</p>
+        </div>
+
+        <div class="qs-grid">
+          <!-- Left: Tabbed CLI commands -->
+          <div class="qs-card reveal">
+            <div class="tabs" role="tablist" aria-label="Quickstart commands">
+              <button class="tab is-active" type="button" role="tab" aria-selected="true" data-tab="install">Build</button>
+              <button class="tab" type="button" role="tab" aria-selected="false" data-tab="run">Default Run</button>
+              <button class="tab" type="button" role="tab" aria-selected="false" data-tab="policy">With Policy</button>
+              <button class="tab" type="button" role="tab" aria-selected="false" data-tab="prune">Prune Runs</button>
+            </div>
+
+            <div class="code-box mono" id="qs-code-box">
+              <div class="code-box__bar">
+                <span class="dim" id="qs-label">build release binary</span>
+                <button class="copy-mini" type="button" id="qs-copy">Copy</button>
+              </div>
+              <pre><code id="qs-code">cargo build --locked --release
+# Output: ./target/release/legiron</code></pre>
+            </div>
+
+            <div class="qs-verify mono">
+              <span class="dim">Verify suite:</span>
+              <code>cargo test --locked --all-targets -- --test-threads=1</code>
+            </div>
+
+            <div class="qs-notes">
+              <div class="qs-note">
+                <span class="label mono">STATE DIR</span>
+                <code>$XDG_STATE_HOME/legiron/runs/&lt;run-id&gt;/</code>
+              </div>
+              <div class="qs-note">
+                <span class="label mono">CONSOLE</span>
+                <code>http://127.0.0.1:&lt;port&gt;/#token=&lt;console-token&gt;</code>
+              </div>
+              <div class="qs-note">
+                <span class="label mono">MCP ENV</span>
+                <code>LEGIRON_MCP_URL</code> &middot; <code>LEGIRON_MCP_TOKEN</code>
+              </div>
+            </div>
+          </div>
+
+          <!-- Right: Interactive Policy Precedence -->
+          <div class="qs-card qs-card--policy reveal">
+            <div class="precedence-bar">
+              <span class="eyebrow eyebrow--compact">Rule precedence (click to highlight)</span>
+              <div class="prec-pills mono">
+                <button type="button" class="prec-pill prec-pill--deny is-active" data-rule="deny">deny</button>
+                <span class="dim">&gt;</span>
+                <button type="button" class="prec-pill prec-pill--approval" data-rule="approval">require_approval</button>
+                <span class="dim">&gt;</span>
+                <button type="button" class="prec-pill prec-pill--allow" data-rule="allow">allow</button>
+                <span class="dim">&gt;</span>
+                <button type="button" class="prec-pill prec-pill--default" data-rule="default">default</button>
+              </div>
+            </div>
+            <pre class="toml-view mono" id="toml-view"><code><span class="t-comment"># legiron.toml &mdash; version 1</span>
+<span class="t-key">version</span> = <span class="t-num">1</span>
+
+<span class="t-sec">[cli.git]</span>
+<span class="t-line" data-rule-line="allow"><span class="t-key">allow</span> = [<span class="t-str">"status"</span>, <span class="t-str">"diff"</span>, <span class="t-str">"log"</span>, <span class="t-str">"show"</span>, <span class="t-str">"branch"</span>]</span>
+<span class="t-line" data-rule-line="approval"><span class="t-key">require_approval</span> = [<span class="t-str">"push"</span>]</span>
+<span class="t-line" data-rule-line="default"><span class="t-key">default_decision</span> = <span class="t-str">"allow_and_log"</span></span>
+
+<span class="t-sec">[secrets.github_pat]</span>
+<span class="t-key">source</span> = <span class="t-str">"env"</span>
+<span class="t-key">var</span> = <span class="t-str">"GITHUB_TOKEN"</span>
+<span class="t-key">scrub_from_child</span> = <span class="t-bool">true</span>
+
+<span class="t-sec">[mcp.servers.github]</span>
+<span class="t-key">url</span> = <span class="t-str">"https://api.githubcopilot.com/mcp/"</span>
+<span class="t-line" data-rule-line="default"><span class="t-key">default_decision</span> = <span class="t-str">"require_approval"</span></span>
+
+<span class="t-sec">[mcp.servers.github.auth]</span>
+<span class="t-key">type</span> = <span class="t-str">"bearer"</span>
+<span class="t-key">secret</span> = <span class="t-str">"github_pat"</span>
+
+<span class="t-sec">[mcp.servers.github.rules]</span>
+<span class="t-line" data-rule-line="allow"><span class="t-key">allow</span> = [<span class="t-str">"get_issue"</span>, <span class="t-str">"list_pull_requests"</span>]</span>
+<span class="t-line" data-rule-line="approval"><span class="t-key">require_approval</span> = [<span class="t-str">"merge_pull_request"</span>]</span>
+<span class="t-line is-hl" data-rule-line="deny"><span class="t-key">deny</span> = [<span class="t-str">"delete_repository"</span>]</span></code></pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ROADMAP -->
+    <section class="section roadmap-section" id="roadmap">
+      <div class="container">
+        <div class="editorial-split">
+          <div class="editorial-split__sticky reveal">
+            <p class="eyebrow">06 &mdash; Roadmap</p>
+            <h2>From honest guardrail to hardened Linux boundary.</h2>
+            <p class="section-sub">
+              Every milestone earns stronger claims before making them. macOS and Windows (WSL) start only after Linux v1.0 ships.
+            </p>
+            <a class="text-link" href="https://github.com/frostmute/legirons/issues/28" target="_blank" rel="noreferrer">
+              <span>Follow tracking issue #28</span>
+              <span aria-hidden="true">&rarr;</span>
+            </a>
+          </div>
+
+          <div class="roadmap-list">
+            <article class="rm-item is-shipped reveal">
+              <div class="rm-item__meta mono">
+                <span>PHASE 0</span>
+                <span class="status-pill status-pill--shipped">v0.1.0 RELEASED</span>
+              </div>
+              <h3>Foundation &amp; honest boundaries</h3>
+              <p>Unified <code>legiron</code> CLI/crate/XDG naming, dual <code>MIT OR Apache-2.0</code> + DCO, <code>runs prune</code>, phased supervisor lifecycle, operator console, cooperative Git/MCP mediation, Linux CI matrix, and <code>cargo-deny</code>.</p>
+            </article>
+
+            <article class="rm-item rm-item--offset reveal">
+              <div class="rm-item__meta mono">
+                <span>PHASE 1</span>
+                <span class="status-pill status-pill--next">NEXT UP</span>
+              </div>
+              <h3>Daily usability</h3>
+              <p><code>runs list / show / tail</code>, policy scaffolding (<code>init</code>, <code>policy check</code>, <code>policy explain</code>), redacted desktop approval notifications, agent integration recipes, and signed prebuilt binaries.</p>
+            </article>
+
+            <article class="rm-item reveal">
+              <div class="rm-item__meta mono">
+                <span>PHASE 2</span>
+                <span class="status-pill">PLANNED</span>
+              </div>
+              <h3>Protocol &amp; secret coverage</h3>
+              <p>Supervisor-spawned <strong>stdio MCP servers</strong>, generalized policy-driven CLI wrappers (<code>gh</code>, <code>kubectl</code>, <code>terraform</code>), stricter Git defaults, argument-level MCP rules, and keychain / 1Password / <code>pass</code> secrets.</p>
+            </article>
+
+            <article class="rm-item rm-item--offset reveal">
+              <div class="rm-item__meta mono">
+                <span>PHASE 3</span>
+                <span class="status-pill status-pill--hard">HARDENED MODE</span>
+              </div>
+              <h3>Real OS isolation on Linux</h3>
+              <p>Opt-in <code>--isolate</code> using <code>bubblewrap</code> namespaces (fail closed, zero silent fallback), Landlock + seccomp defense in depth, and hash-chained tamper-evident audit logs.</p>
+            </article>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- FINAL CTA -->
+    <section class="section cta-section">
+      <div class="container">
+        <div class="cta-card reveal">
+          <div class="cta-card__glow" aria-hidden="true"></div>
+          <p class="eyebrow">Ready to supervise a real run?</p>
+          <h2>No daemon. No sandbox theater.<br>Just exact local control.</h2>
+          <div class="hero__actions hero__actions--center">
+            <a class="btn btn--primary" href="https://github.com/frostmute/legirons/releases/tag/v0.1.0" target="_blank" rel="noreferrer">View v0.1.0 Release</a>
+            <a class="btn btn--ghost" href="https://github.com/frostmute/legirons/blob/master/docs/THREAT_MODEL.md" target="_blank" rel="noreferrer">Read Threat Model</a>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer__row">
+      <div class="footer__brand">
+        <svg viewBox="0 0 36 24" width="24" height="16" fill="none" aria-hidden="true">
+          <rect x="2" y="4" width="16" height="16" rx="8" stroke="var(--enforced)" stroke-width="2.6"/>
+          <rect x="18" y="4" width="16" height="16" rx="8" stroke="var(--ink)" stroke-width="2.6"/>
+          <path d="M12.5 12H23.5" stroke="var(--cooperative)" stroke-width="2.6" stroke-linecap="round"/>
+        </svg>
+        <span class="mono">LEGIRONS &middot; MIT OR Apache-2.0 &middot; DCO</span>
+      </div>
+      <div class="footer__links mono">
+        <a href="https://github.com/frostmute/legirons/blob/master/docs/GUARANTEES.md" target="_blank" rel="noreferrer">Guarantees</a>
+        <a href="https://github.com/frostmute/legirons/blob/master/docs/THREAT_MODEL.md" target="_blank" rel="noreferrer">Threat Model</a>
+        <a href="https://github.com/frostmute/legirons/blob/master/docs/MCP.md" target="_blank" rel="noreferrer">MCP</a>
+        <a href="https://github.com/frostmute/legirons/blob/master/docs/CONSOLE.md" target="_blank" rel="noreferrer">Console</a>
+        <a href="https://github.com/frostmute/legirons" target="_blank" rel="noreferrer">GitHub</a>
+      </div>
+    </div>
+    <div class="watermark" aria-hidden="true">LEGIRONS</div>
+  </footer>
+
+  <div class="toast mono" id="toast" role="status" aria-live="polite" hidden>Copied to clipboard</div>
+</body>
+</html>
