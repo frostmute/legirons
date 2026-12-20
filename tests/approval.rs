@@ -254,6 +254,8 @@ fn push_requires_approval_without_broadening_git_parsing() {
     for argv in [
         vec!["git", "push"],
         vec!["git", "--no-pager", "push"],
+        vec!["git", "--no-advice", "push"],
+        vec!["git", "--no-lazy-fetch", "push"],
         vec!["git", "-P", "push"],
         vec!["git", "-C", "repo", "push"],
         vec!["git", "-c", "color.ui=false", "push"],
@@ -1589,6 +1591,39 @@ fn pty_prebuffer_and_non_exact_lines_cannot_approve() {
     let status = wait_child(&mut child.child, Duration::from_secs(5));
     assert_eq!(status.code(), Some(1));
     assert!(!marker.exists());
+}
+
+#[test]
+fn pty_oversized_decision_and_control_characters_are_safe() {
+    let temp = TempDir::new().unwrap();
+    let home = temp.path().join("home");
+    let bin = temp.path().join("bin");
+    fs::create_dir(&home).unwrap();
+    fs::create_dir(&bin).unwrap();
+    let marker = temp.path().join("real-git");
+    write_executable(
+        &bin.join("git"),
+        &format!("#!/bin/sh\ntouch '{}'\n", marker.display()),
+    );
+    let path = prepend_path(&bin);
+    let mut child = spawn_pty_legiron(&home, temp.path(), &path, "git push $(printf '\\033[2J')");
+    let prompt = wait_for_pty(&mut child.master, "[a] approve once");
+    assert!(
+        !prompt.contains("\x1b[2J"),
+        "terminal escape appeared in prompt: {prompt:?}"
+    );
+    child
+        .master
+        .write_all(format!("a{}x\n", " ".repeat(63)).as_bytes())
+        .unwrap();
+    thread::sleep(Duration::from_millis(150));
+    assert!(!marker.exists(), "oversized malformed decision approved");
+    assert!(child.child.try_wait().unwrap().is_none());
+    child.master.write_all(b"d\n").unwrap();
+    assert_eq!(
+        wait_child(&mut child.child, Duration::from_secs(5)).code(),
+        Some(1)
+    );
 }
 
 #[test]

@@ -1012,6 +1012,7 @@ pub struct TtyApprovalPrompt {
     supervisor_pgid: libc::pid_t,
     child_pgid: libc::pid_t,
     response: Vec<u8>,
+    response_overflow: bool,
     active: bool,
     vault: Option<Arc<SecretVault>>,
 }
@@ -1042,6 +1043,7 @@ impl TtyApprovalPrompt {
             supervisor_pgid,
             child_pgid,
             response: Vec::with_capacity(16),
+            response_overflow: false,
             active: false,
             vault: None,
         }
@@ -1049,9 +1051,18 @@ impl TtyApprovalPrompt {
 
     fn write_prompt(&mut self, request: &ApprovalRequest) -> std::io::Result<()> {
         let tty = self.tty.as_mut().expect("terminal availability checked");
-        let redact = |text: &str| match &self.vault {
-            Some(vault) => vault.redact(text),
-            None => text.to_owned(),
+        let redact = |text: &str| {
+            let text = match &self.vault {
+                Some(vault) => vault.redact(text),
+                None => text.to_owned(),
+            };
+            text.chars().flat_map(|ch| {
+                if ch.is_control() || matches!(ch, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') {
+                    ch.escape_unicode().collect::<String>()
+                } else {
+                    ch.to_string()
+                }.chars().collect::<Vec<_>>()
+            }).collect::<String>()
         };
         writeln!(tty, "\nLEGIRON APPROVAL")?;
         match request.display_target.as_ref().unwrap_or(&request.target) {
@@ -1119,6 +1130,7 @@ impl ApprovalPrompt for TtyApprovalPrompt {
             return Err(error);
         }
         self.response.clear();
+        self.response_overflow = false;
         self.write_prompt(request)?;
         Ok(true)
     }
@@ -1147,12 +1159,19 @@ impl ApprovalPrompt for TtyApprovalPrompt {
             Ok(count) => {
                 for byte in &bytes[..count] {
                     if matches!(*byte, b'\n' | b'\r') {
-                        let decision = normalized_decision(&self.response);
+                        let decision = if self.response_overflow {
+                            None
+                        } else {
+                            normalized_decision(&self.response)
+                        };
                         self.response.clear();
+                        self.response_overflow = false;
                         return Ok(decision);
                     }
                     if self.response.len() < 64 {
                         self.response.push(*byte);
+                    } else {
+                        self.response_overflow = true;
                     }
                 }
                 Ok(None)
@@ -1304,6 +1323,7 @@ mod prompt_redaction_tests {
             supervisor_pgid: 0,
             child_pgid: 0,
             response: Vec::new(),
+            response_overflow: false,
             active: false,
             vault: Some(vault),
         };

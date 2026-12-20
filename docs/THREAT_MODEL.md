@@ -133,3 +133,7 @@ Absence of `/dev/tty`, a non-terminal descriptor, an unexpected initial foregrou
 The implementation requires Unix process groups, signals, Unix sockets, executable modes, symlinks, device/inode identity, terminal job-control primitives, and an available numeric IPv4 loopback interface. Linux uses `SO_PEERCRED` and can recognize zombies through `/proc` in regression tests. macOS and listed BSDs use `getpeereid`; they do not share Linux `/proc` assumptions, but use the same `/dev/tty` and POSIX foreground-process-group design. Unsupported Unix platforms retain token-only wrapper authentication. Socket pathname limits, socket permission enforcement, terminal/job-control details, browser availability, same-UID process inspection, and future sandbox facilities differ by OS.
 
 See [ISOLATION_OPTIONS.md](ISOLATION_OPTIONS.md) for future-only isolation choices. None is implemented in v0.1.0.
+
+Terminal approval displays redact secrets before escaping control and bidirectional formatting characters in request fields. Lines longer than 64 bytes are discarded as decisions. The managed Git classifier recognizes `--no-advice` and `--no-lazy-fetch` before a subcommand; cooperative interception limitations still apply.
+
+Unrecognized Git global options are denied through the managed wrapper, including with a custom policy; `--attr-source` is classified before the Git operation. Configured aliases and other cooperative interception limitations still apply.
