@@ -258,7 +258,9 @@ pub fn git_operation(argv: &[String]) -> String {
                     .get(index + 1)
                     .map_or_else(String::new, |value| value.to_ascii_lowercase());
             }
-            "--no-pager"
+            "--no-lazy-fetch"
+            | "--no-advice"
+            | "--no-pager"
             | "--paginate"
             | "-p"
             | "-P"
@@ -271,7 +273,7 @@ pub fn git_operation(argv: &[String]) -> String {
             | "--icase-pathspecs"
             | "--no-optional-locks" => index += 1,
             "-C" | "-c" | "--git-dir" | "--work-tree" | "--namespace" | "--exec-path"
-            | "--config-env" | "--super-prefix" => {
+            | "--config-env" | "--super-prefix" | "--attr-source" => {
                 if argv.get(index + 1).is_none() {
                     return String::new();
                 }
@@ -288,6 +290,7 @@ pub fn git_operation(argv: &[String]) -> String {
                     "--exec-path=",
                     "--config-env=",
                     "--super-prefix=",
+                    "--attr-source=",
                 ]
                 .iter()
                 .any(|prefix| value.starts_with(prefix)) =>
@@ -339,6 +342,12 @@ impl PolicyEngine {
             return Decision::Deny {
                 rule_id: "tool.unsupported".to_owned(),
                 reason: "only git interception is supported".to_owned(),
+            };
+        }
+        if action.operation.starts_with('-') {
+            return Decision::Deny {
+                rule_id: "git.unknown_global_option".to_owned(),
+                reason: "unrecognized Git global option".to_owned(),
             };
         }
         if let Some(policy) = self.config.as_ref().and_then(|c| c.cli.git.as_ref()) {

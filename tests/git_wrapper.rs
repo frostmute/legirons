@@ -194,6 +194,14 @@ fn git_global_options_are_normalized_before_policy() {
             .map(|value| (*value).to_owned())
             .collect::<Vec<_>>()
     };
+    assert_eq!(
+        git_operation(&argv(&["git", "--attr-source=HEAD", "push"])),
+        "push"
+    );
+    assert_eq!(
+        git_operation(&argv(&["git", "--attr-source", "HEAD", "push"])),
+        "push"
+    );
     assert_eq!(git_operation(&argv(&["git", "--no-pager", "push"])), "push");
     assert_eq!(
         git_operation(&argv(&["git", "--paginate", "status"])),
@@ -215,6 +223,39 @@ fn git_global_options_are_normalized_before_policy() {
         git_operation(&argv(&["git", "-c", "alias.p=push", "p"])),
         "p"
     );
+}
+
+#[test]
+fn git_unknown_global_options_fail_closed() {
+    let argv: Vec<String> = ["git", "--attr-source=HEAD", "push"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let action = Action {
+        tool: "git".into(),
+        operation: git_operation(&argv),
+        argv,
+        cwd: PathBuf::from("/tmp"),
+    };
+    assert!(
+        matches!(PolicyEngine::new().evaluate(&action), Decision::RequireApproval { ref rule_id, .. } if rule_id == "git.push")
+    );
+    for args in [
+        vec!["git", "--future-option", "push"],
+        vec!["git", "--future-option=value", "push"],
+    ] {
+        let argv: Vec<String> = args.into_iter().map(str::to_owned).collect();
+        let action = Action {
+            tool: "git".into(),
+            operation: git_operation(&argv),
+            argv,
+            cwd: PathBuf::from("/tmp"),
+        };
+        assert!(
+            matches!(PolicyEngine::new().evaluate(&action), Decision::Deny { .. }),
+            "{action:?}"
+        );
+    }
 }
 
 #[test]

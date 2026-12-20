@@ -157,3 +157,7 @@ Linux CI also runs `tests/mcp_client_smoke.py` against the release binary using 
 ## Future isolation
 
 For a future opt-in hardened Linux mode, the current recommendation is a bubblewrap-backed namespace boundary with an explicit filesystem view and no network by default, failing closed when unavailable. Landlock and seccomp may later add defense in depth. Comparable macOS semantics likely require a VM-backed backend or a deliberately narrower contract. These are future options only; see [ISOLATION_OPTIONS.md](ISOLATION_OPTIONS.md).
+
+Terminal approval displays redact secrets before escaping control and bidirectional formatting characters in request fields. Lines longer than 64 bytes are discarded as decisions. The managed Git classifier recognizes `--no-advice` and `--no-lazy-fetch` before a subcommand; cooperative interception limitations still apply.
+
+Unrecognized Git global options are denied through the managed wrapper, including with a custom policy; `--attr-source` is classified before the Git operation. Configured aliases and other cooperative interception limitations still apply.
