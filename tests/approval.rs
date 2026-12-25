@@ -756,9 +756,23 @@ fn kill_cancels_queued_request_without_activating_next_prompt() {
         })
     };
     let first = spawn("first");
-    control.active.recv_timeout(Duration::from_secs(1)).unwrap();
+    control.active.recv_timeout(Duration::from_secs(2)).unwrap();
     let second = spawn("second");
-    thread::sleep(Duration::from_millis(50));
+    let wait_deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let required = read_events(&run)
+            .into_iter()
+            .filter(|event| event["type"] == "approval.required")
+            .count();
+        if required >= 2 {
+            break;
+        }
+        assert!(
+            Instant::now() < wait_deadline,
+            "second approval was not queued before kill"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
     control.decisions.send(OperatorDecision::KillRun).unwrap();
     assert_eq!(first.join().unwrap().decision, "deny");
     assert_eq!(second.join().unwrap().decision, "deny");
