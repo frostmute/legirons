@@ -8,13 +8,26 @@ LegIrons is an unprivileged Unix supervisor for local AI coding agents and comma
 
 ## Install
 
-Requires Linux (macOS/BSD are untested before v1.0) and Rust `1.100.0`:
+Requires Linux (macOS/BSD are untested before v1.0).
+
+### From source
+
+Requires Rust `1.100.0`:
 
 ```bash
 cargo build --locked --release
 ```
 
 The binary is `./target/release/legiron`.
+
+### Prebuilt release binaries
+
+Tag releases build Linux `x86_64`/`aarch64` (`gnu` and `musl`) tarballs with `SHA256SUMS` and GitHub build-provenance attestations via `.github/workflows/release.yml`. Verify before installing:
+
+```bash
+sha256sum -c SHA256SUMS --ignore-missing
+gh attestation verify legiron-<version>-<target>.tar.gz --repo frostmute/legirons
+```
 
 ## Quickstart
 
