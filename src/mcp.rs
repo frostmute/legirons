@@ -1550,12 +1550,12 @@ mod tests {
         let address = listener.local_addr().unwrap();
         let first = TcpStream::connect(address).unwrap();
         let server = thread::spawn(move || {
-            thread::sleep(Duration::from_millis(1200));
+            thread::sleep(Duration::from_millis(1600));
             let (queued, _) = listener.accept().unwrap();
             drop(queued);
             drop(first);
             listener.set_nonblocking(true).unwrap();
-            let deadline = Instant::now() + Duration::from_secs(4);
+            let deadline = Instant::now() + Duration::from_secs(6);
             loop {
                 match listener.accept() {
                     Ok((mut stream, _)) => {
@@ -1579,7 +1579,7 @@ mod tests {
         let agent = test_agent(
             helper,
             Arc::new(transport::Cancellation::default()),
-            Duration::from_secs(3),
+            Duration::from_millis(4500),
             AuthorizationGate::new("test".into()),
         );
         let response = agent

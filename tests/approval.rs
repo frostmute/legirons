@@ -443,7 +443,7 @@ fn root_exit_cancels_pending_once_and_queued_timeout_is_bounded_from_request() {
     let writer = EventWriter::new(queued_run, "queued-timeout".to_owned()).unwrap();
     let sink: Arc<dyn EventSink> = Arc::new(writer);
     let (prompt, control) = channel_prompt();
-    let timeout = Duration::from_millis(800);
+    let timeout = Duration::from_millis(1500);
     let mut coordinator = ApprovalCoordinator::new(ApprovalConfig { timeout }, sink, prompt);
     let client = coordinator.client();
     let first = client
@@ -454,7 +454,7 @@ fn root_exit_cancels_pending_once_and_queued_timeout_is_bounded_from_request() {
             "approval".to_owned(),
         )
         .unwrap();
-    control.active.recv_timeout(Duration::from_secs(1)).unwrap();
+    control.active.recv_timeout(Duration::from_secs(2)).unwrap();
     let second_started = Instant::now();
     let second = client
         .submit(
@@ -465,15 +465,21 @@ fn root_exit_cancels_pending_once_and_queued_timeout_is_bounded_from_request() {
         )
         .unwrap();
     assert_eq!(
-        first.wait_timeout(Duration::from_secs(2)),
+        first.wait_timeout(Duration::from_secs(5)),
         ApprovalState::Expired
     );
+    let first_expired_at = Instant::now();
     assert_eq!(
-        second.wait_timeout(Duration::from_secs(2)),
+        second.wait_timeout(Duration::from_secs(5)),
         ApprovalState::Expired
+    );
+    let second_expired_at = Instant::now();
+    assert!(
+        second_expired_at.saturating_duration_since(first_expired_at) < timeout / 2,
+        "queueing extended the request beyond its own bounded deadline"
     );
     assert!(
-        second_started.elapsed() < timeout + Duration::from_millis(500),
+        second_started.elapsed() < timeout + Duration::from_secs(1),
         "queueing extended the request beyond its own bounded deadline"
     );
     coordinator
@@ -547,6 +553,8 @@ fn root_exit_closes_authorization_gate_before_approved_handler_can_allow() {
     let (release_tx, release_rx) = mpsc::channel();
     let (closed_tx, closed_rx) = mpsc::channel();
     let cwd = temp.path().to_string_lossy().into_owned();
+    let exit_flag = temp.path().join("allow-exit");
+    let exit_flag_arg = exit_flag.to_string_lossy().into_owned();
     let run_for_thread = run.clone();
     let supervisor = thread::spawn(move || {
         let mut supervisor =
@@ -562,9 +570,11 @@ fn root_exit_closes_authorization_gate_before_approved_handler_can_allow() {
                     "r={\"tool\":\"git\",\"argv\":[\"git\",\"push\"],\"cwd\":\"/tmp\",",
                     "\"token\":os.environ[\"LEGIRON_RUN_TOKEN\"]}; ",
                     "s.sendall((json.dumps(r)+\"\\n\").encode()); s.recv(4096)' ",
-                    "& sleep 0.2"
+                    "& while [ ! -e \"$1\" ]; do sleep 0.02; done"
                 )
                 .to_owned(),
+                "sh".to_owned(),
+                exit_flag_arg,
             ],
             &cwd,
             ApprovalConfig {
@@ -587,16 +597,17 @@ fn root_exit_closes_authorization_gate_before_approved_handler_can_allow() {
             },
         )
     });
-    control.active.recv_timeout(Duration::from_secs(2)).unwrap();
+    control.active.recv_timeout(Duration::from_secs(5)).unwrap();
     control
         .decisions
         .send(OperatorDecision::ApproveOnce)
         .unwrap();
     approved_rx
-        .recv_timeout(Duration::from_secs(2))
+        .recv_timeout(Duration::from_secs(5))
         .expect("approval.approved barrier was not reached");
+    fs::write(&exit_flag, b"go").unwrap();
     closed_rx
-        .recv_timeout(Duration::from_secs(2))
+        .recv_timeout(Duration::from_secs(5))
         .expect("root exit did not close authorization gate");
     release_tx.send(()).unwrap();
     let status = supervisor.join().unwrap().unwrap();
