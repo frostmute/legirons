@@ -8,6 +8,7 @@ use crate::events::{
 };
 use crate::ipc::IpcServer;
 use crate::mcp::{McpProxyContext, McpProxyServer};
+use crate::notify::{Notifier, NotifyConfig};
 use crate::policy::PolicyEngine;
 use crate::run_state::RunState;
 use crate::runs::RunLock;
@@ -93,6 +94,7 @@ pub struct Supervisor {
     fail_ipc_start_for_test: bool,
     policy_path: Option<PathBuf>,
     resolver_executable: PathBuf,
+    notify_config: NotifyConfig,
 }
 
 impl Supervisor {
@@ -107,6 +109,7 @@ impl Supervisor {
             fail_ipc_start_for_test: false,
             policy_path: None,
             resolver_executable: PathBuf::new(),
+            notify_config: NotifyConfig::default(),
         }
     }
 
@@ -121,6 +124,11 @@ impl Supervisor {
     pub fn set_resolver_executable(&mut self, executable: PathBuf) {
         self.resolver_executable = executable;
     }
+
+    pub fn set_notify_config(&mut self, config: NotifyConfig) {
+        self.notify_config = config;
+    }
+
 
     #[doc(hidden)]
     pub fn set_console_addr_for_test(&mut self, address: SocketAddrV4) {
@@ -243,6 +251,13 @@ impl Supervisor {
         let mut console =
             OperatorServer::bind_at(self.console_addr, recorder.run_state(), resolver)
                 .context("failed to bind operator console")?;
+        if self.notify_config.is_enabled() {
+            approvals.set_notifier(Arc::new(Notifier::new(
+                self.notify_config,
+                vault.clone(),
+                Some(console.operator_url()),
+            )));
+        }
         if self.fail_console_start_for_test {
             console.fail_start_for_test();
         }

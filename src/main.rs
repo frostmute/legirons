@@ -21,12 +21,14 @@ fn main() -> ExitCode {
     }
 
     let cli = cli::CliArgs::parse();
-    let (command, args, policy) = match &cli.subcommand {
+    let (command, args, policy, notify, bell) = match &cli.subcommand {
         cli::Subcommand::Run {
             command,
             args,
             policy,
-        } => (command, args, policy),
+            notify,
+            bell,
+        } => (command, args, policy, *notify, *bell),
         cli::Subcommand::Runs {
             command: cli::RunsCommand::List { limit, json },
         } => return run_list(*limit, *json),
@@ -76,6 +78,10 @@ fn main() -> ExitCode {
         supervisor.set_resolver_executable(executable);
     }
     supervisor.set_policy_path(policy.clone());
+    supervisor.set_notify_config(legiron::notify::NotifyConfig {
+        desktop: notify,
+        bell,
+    });
     match supervisor.run(command, args, &cwd.to_string_lossy()) {
         Ok(status) => exit_status_code(status),
         Err(error) => fail(&format!("{error:#}")),

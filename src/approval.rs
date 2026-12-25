@@ -1,5 +1,6 @@
 use crate::control::RunControl;
 use crate::events::{Event, EventSink, OperatorSource, RunKillSource};
+use crate::notify::Notifier;
 use crate::policy::{Action, ActionTarget};
 use crate::secrets::SecretVault;
 use std::collections::{HashMap, VecDeque};
@@ -254,6 +255,7 @@ struct ApprovalInner {
     available: Condvar,
     external_resolvers: AtomicUsize,
     run_control: RunControl,
+    notifier: Mutex<Option<Arc<Notifier>>>,
 }
 
 #[derive(Clone)]
@@ -330,6 +332,7 @@ impl ApprovalCoordinator {
             available: Condvar::new(),
             external_resolvers: AtomicUsize::new(0),
             run_control,
+            notifier: Mutex::new(None),
         });
         Self {
             client: ApprovalClient { inner },
@@ -373,6 +376,15 @@ impl ApprovalCoordinator {
 
     pub fn register_resolver(&self) -> ApprovalResolver {
         self.client.register_resolver()
+    }
+
+    pub fn set_notifier(&self, notifier: Arc<Notifier>) {
+        *self
+            .client
+            .inner
+            .notifier
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(notifier);
     }
 
     pub fn shutdown(&mut self, reason: CancelReason) -> std::io::Result<()> {
@@ -770,6 +782,20 @@ fn approval_worker(inner: Arc<ApprovalInner>, prompt: &mut dyn ApprovalPrompt) {
             queue.processing = None;
             queue.active = Some(Arc::clone(&entry));
             inner.available.notify_all();
+        }
+        if let Some(notifier) = inner
+            .notifier
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+        {
+            let summary = match &entry.request.target {
+                ActionTarget::Cli { argv, .. } => argv.join(" "),
+                ActionTarget::McpToolCall {
+                    server, tool_name, ..
+                } => format!("mcp:{server}::{tool_name}"),
+            };
+            notifier.notify_approval_activated(&summary, &entry.request.rule_id);
         }
         if !terminal_available && inner.external_resolvers.load(Ordering::Acquire) == 0 {
             let _ = claim_entry(

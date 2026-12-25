@@ -5,6 +5,7 @@ pub mod control;
 pub mod events;
 pub mod ipc;
 pub mod mcp;
+pub mod notify;
 pub mod policy;
 pub mod run_state;
 pub mod runs;
