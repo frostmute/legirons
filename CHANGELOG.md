@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Stdio MCP server support (`transport = "stdio"`) spawned and process-group managed by the supervisor with `secret_env` injection (#19).
 - Argument-level MCP policy rules (`arg_rules` with JSON pointer `eq`, `in`, `glob`, `lt`, `gt`, policy `version = 2` compatible with `version = 1`), failing closed on type mismatches (#22).
 - Release packaging workflow `.github/workflows/release.yml` for Linux `x86_64`/`aarch64` (`gnu`/`musl`) with SHA-256 checksums and GitHub build-provenance attestations (#18).
 - Opt-in desktop approval notifications (`--notify` via `notify-send`/`osascript`) and terminal bell (`--bell`) with secret redaction, URL fragment stripping, and non-fatal failure logging (#16).

@@ -224,10 +224,28 @@ pub struct McpArgRule {
     pub when: ArgCondition,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum McpTransport {
+    #[default]
+    Http,
+    Stdio,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct McpServerPolicy {
+    #[serde(default)]
+    pub transport: McpTransport,
+    #[serde(default)]
     pub url: String,
+    pub command: Option<String>,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub env: HashMap<String, String>,
+    #[serde(default)]
+    pub secret_env: HashMap<String, String>,
     #[serde(default = "default_timeout")]
     pub timeout_secs: u64,
     #[serde(default)]
@@ -322,12 +340,36 @@ impl PolicyConfig {
             if name.is_empty() || name.contains('/') || server.timeout_secs == 0 {
                 bail!("invalid MCP server {name}");
             }
-            if !valid_mcp_upstream(&server.url) {
-                bail!("invalid MCP server {name}");
-            }
-            if let Some(auth) = &server.auth {
-                if auth.kind != "bearer" || !self.secrets.contains_key(&auth.secret) {
-                    bail!("invalid auth or unknown secret for MCP server {name}");
+            match server.transport {
+                McpTransport::Http => {
+                    if !valid_mcp_upstream(&server.url) {
+                        bail!("invalid MCP server {name}");
+                    }
+                    if server.command.is_some()
+                        || !server.args.is_empty()
+                        || !server.env.is_empty()
+                        || !server.secret_env.is_empty()
+                    {
+                        bail!("HTTP MCP server {name} cannot specify stdio fields");
+                    }
+                    if let Some(auth) = &server.auth {
+                        if auth.kind != "bearer" || !self.secrets.contains_key(&auth.secret) {
+                            bail!("invalid auth or unknown secret for MCP server {name}");
+                        }
+                    }
+                }
+                McpTransport::Stdio => {
+                    if !server.url.is_empty() || server.auth.is_some() {
+                        bail!("stdio MCP server {name} cannot specify url or bearer auth");
+                    }
+                    if server.command.as_deref().is_none_or(str::is_empty) {
+                        bail!("stdio MCP server {name} requires a non-empty command");
+                    }
+                    for (env_var, secret_name) in &server.secret_env {
+                        if env_var.is_empty() || !self.secrets.contains_key(secret_name) {
+                            bail!("stdio MCP server {name} references invalid or unknown secret {secret_name}");
+                        }
+                    }
                 }
             }
             for rule in &server.arg_rules {
@@ -378,6 +420,9 @@ impl PolicyConfig {
         for (name, server) in servers {
             if let Some(auth) = &server.auth {
                 used_secrets.insert(auth.secret.as_str());
+            }
+            for secret_name in server.secret_env.values() {
+                used_secrets.insert(secret_name.as_str());
             }
             let scope = format!("mcp.servers.{name}.rules");
             collect_rule_warnings(

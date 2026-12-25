@@ -776,16 +776,32 @@ fn build_enforcement_manifest(policy: &PolicyEngine) -> EnforcementManifest {
     if let Some(config) = policy.config() {
         enforcement.audit.scope =
             "events emitted by LegIrons; loaded secret values of at least 8 bytes are redacted";
-        enforcement.mcp_http_proxy = Some(EnforcementCapability {
-            level: EnforcementLevel::Cooperative,
-            mechanism: "loopback_http_proxy",
-            scope: "MCP traffic routed through LEGIRON_MCP_URL",
-        });
+        let has_http = config
+            .mcp
+            .servers
+            .values()
+            .any(|s| s.transport == crate::policy::McpTransport::Http);
+        let has_stdio = config
+            .mcp
+            .servers
+            .values()
+            .any(|s| s.transport == crate::policy::McpTransport::Stdio);
+        if has_http || !has_stdio {
+            enforcement.mcp_http_proxy = Some(EnforcementCapability {
+                level: EnforcementLevel::Cooperative,
+                mechanism: "loopback_http_proxy",
+                scope: "MCP traffic routed through LEGIRON_MCP_URL",
+            });
+        }
         if !config.secrets.is_empty() {
             enforcement.credential_broker = Some(EnforcementCapability {
                 level: EnforcementLevel::Enforced,
                 mechanism: "supervisor_env_scrub_inject",
-                scope: "configured environment variables marked for scrubbing; no filesystem or same-UID process isolation",
+                scope: if has_stdio {
+                    "configured environment variables scrubbed from child and injected into supervisor-spawned stdio MCP servers and HTTP upstream headers; no filesystem or same-UID process isolation"
+                } else {
+                    "configured environment variables marked for scrubbing; no filesystem or same-UID process isolation"
+                },
             });
         }
     }
@@ -852,6 +868,9 @@ fn validate_resolver_setup(policy: &PolicyEngine, executable: &Path) -> Result<(
     }
     if let Some(config) = policy.config() {
         for (name, server) in &config.mcp.servers {
+            if server.transport == crate::policy::McpTransport::Stdio {
+                continue;
+            }
             let numeric_host = server
                 .url
                 .parse::<ureq::http::Uri>()
