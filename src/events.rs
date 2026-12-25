@@ -31,6 +31,8 @@ pub struct EnforcementManifest {
     pub mcp_http_proxy: Option<EnforcementCapability>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub credential_broker: Option<EnforcementCapability>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub isolation: Option<EnforcementCapability>,
     pub process_lifecycle: EnforcementCapability,
     pub process_group_cleanup: EnforcementCapability,
 }
@@ -50,6 +52,7 @@ impl Default for EnforcementManifest {
             },
             mcp_http_proxy: None,
             credential_broker: None,
+            isolation: None,
             process_lifecycle: EnforcementCapability {
                 level: EnforcementLevel::Enforced,
                 mechanism: "direct_child_launch_wait",

@@ -15,6 +15,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use subtle::ConstantTimeEq;
 
+mod stdio;
 mod transport;
 
 const MAX_BODY: usize = 1024 * 1024;
@@ -131,11 +132,35 @@ pub struct McpProxyServer {
     running: Arc<AtomicBool>,
     authorization: AuthorizationGate,
     agents: ActiveAgents,
+    stdio_servers: Arc<HashMap<String, Arc<stdio::StdioServer>>>,
     thread: Option<JoinHandle<()>>,
+}
+
+fn stop_stdio_servers(servers: &HashMap<String, Arc<stdio::StdioServer>>) {
+    for server in servers.values() {
+        server.shutdown();
+    }
 }
 
 impl McpProxyServer {
     pub fn start(context: McpProxyContext) -> io::Result<Self> {
+        let mut spawned_stdio = HashMap::new();
+        if let Some(config) = context.policy.config() {
+            for (name, server) in &config.mcp.servers {
+                if server.transport == crate::policy::McpTransport::Stdio {
+                    match stdio::StdioServer::spawn(name, server, &context.vault) {
+                        Ok(child) => {
+                            spawned_stdio.insert(name.clone(), Arc::new(child));
+                        }
+                        Err(error) => {
+                            stop_stdio_servers(&spawned_stdio);
+                            return Err(error);
+                        }
+                    }
+                }
+            }
+        }
+        let stdio_servers = Arc::new(spawned_stdio);
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         listener.set_nonblocking(true)?;
         let address = match listener.local_addr()? {
@@ -153,13 +178,19 @@ impl McpProxyServer {
         let authorization = context.authorization.clone();
         let agents: ActiveAgents = Arc::new(Mutex::new(HashMap::new()));
         let close_agents = Arc::clone(&agents);
-        if !authorization.on_close(Box::new(move || stop_agents(&close_agents))) {
+        let close_stdio = Arc::clone(&stdio_servers);
+        if !authorization.on_close(Box::new(move || {
+            stop_agents(&close_agents);
+            stop_stdio_servers(&close_stdio);
+        })) {
+            stop_stdio_servers(&stdio_servers);
             return Err(io::Error::new(
                 io::ErrorKind::BrokenPipe,
                 "run authorization is closed",
             ));
         }
         let worker_agents = Arc::clone(&agents);
+        let worker_stdio = Arc::clone(&stdio_servers);
         let next_id = Arc::new(AtomicU64::new(0));
         let context = Arc::new(context);
         let thread = thread::Builder::new()
@@ -185,13 +216,22 @@ impl McpProxyServer {
                             let running = Arc::clone(&worker_running);
                             let token = worker_token.clone();
                             let agents = Arc::clone(&worker_agents);
+                            let stdio = Arc::clone(&worker_stdio);
                             let id = next_id.fetch_add(1, Ordering::Relaxed);
                             if let Ok(worker) = thread::Builder::new()
                                 .name("legiron-mcp-worker".into())
                                 .spawn(move || {
                                     let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
                                     let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
-                                    handle(&mut stream, &token, &context, &running, &agents, id);
+                                    handle(
+                                        &mut stream,
+                                        &token,
+                                        &context,
+                                        &running,
+                                        &agents,
+                                        &stdio,
+                                        id,
+                                    );
                                 })
                             {
                                 workers.push(worker);
@@ -214,6 +254,7 @@ impl McpProxyServer {
             running,
             authorization,
             agents,
+            stdio_servers,
             thread: Some(thread),
         })
     }
@@ -229,6 +270,7 @@ impl McpProxyServer {
             let _gate = self.authorization.lock();
             self.running.store(false, Ordering::Release);
             stop_agents(&self.agents);
+            stop_stdio_servers(&self.stdio_servers);
         }
         if let Some(thread) = self.thread.take() {
             thread
@@ -444,6 +486,7 @@ fn handle(
     context: &McpProxyContext,
     running: &AtomicBool,
     agents: &ActiveAgents,
+    stdio_servers: &HashMap<String, Arc<stdio::StdioServer>>,
     agent_id: u64,
 ) {
     let request = match read_request(stream) {
@@ -635,7 +678,9 @@ fn handle(
                 );
                 return;
             }
-            let decision = context.policy.evaluate_mcp(server_id, tool);
+            let decision = context
+                .policy
+                .evaluate_mcp_with_args(server_id, tool, Some(&args));
             let mut approval_id = None;
             match decision {
                 Decision::Deny { rule_id, reason } => {
@@ -754,6 +799,92 @@ fn handle(
         || peer_disconnected(stream)
     {
         let _ = response(stream, 410, b"", None);
+        return;
+    }
+    if server.transport == crate::policy::McpTransport::Stdio {
+        if request.method != "POST" {
+            let _ = response(stream, 405, b"", None);
+            return;
+        }
+        let Some(stdio_server) = stdio_servers.get(server_id) else {
+            let _ = response(stream, 502, b"", None);
+            return;
+        };
+        let gate = context.authorization.lock();
+        if !gate.active
+            || !running.load(Ordering::Acquire)
+            || context.run_control.kill_requested()
+            || peer_disconnected(stream)
+        {
+            drop(gate);
+            let _ = response(stream, 410, b"", None);
+            return;
+        }
+        let mut completion = None;
+        if let Some((operation, approval_id)) = pending_allow {
+            let request_id = uuid::Uuid::new_v4().to_string();
+            if context
+                .events
+                .emit(Event::ToolAllow {
+                    tool: safe_server_tool,
+                    operation,
+                    approval_id,
+                    request_id: Some(request_id.clone()),
+                })
+                .is_err()
+            {
+                drop(gate);
+                rpc_error(
+                    stream,
+                    &id,
+                    -32001,
+                    "Audit unavailable",
+                    "events.write",
+                    "denied_by_policy",
+                );
+                return;
+            }
+            completion = Some(McpCompletion {
+                events: &*context.events,
+                request_id,
+                started: Instant::now(),
+                outcome: "interrupted",
+            });
+        }
+        drop(gate);
+        match stdio_server.roundtrip(&message, Duration::from_secs(server.timeout_secs)) {
+            Ok(None) => {
+                if let Some(c) = &mut completion {
+                    c.outcome = "success";
+                }
+                let _ = response(stream, 202, b"", None);
+            }
+            Ok(Some(mut value)) => {
+                if method == "tools/list" && server.annotate_tools_list {
+                    annotate_tools(&mut value, &context.policy, server_id);
+                }
+                match serde_json::to_vec(&value) {
+                    Ok(body) => {
+                        if let Some(c) = &mut completion {
+                            c.outcome = "success";
+                        }
+                        let _ = response(stream, 200, &body, Some("application/json"));
+                    }
+                    Err(_) => {
+                        if let Some(c) = &mut completion {
+                            c.outcome = "upstream_error";
+                        }
+                        let _ = response(stream, 502, b"", None);
+                    }
+                }
+            }
+            Err(_) => {
+                if let Some(c) = &mut completion {
+                    c.outcome = "upstream_error";
+                }
+                let _ = response(stream, 502, b"", None);
+            }
+        }
         return;
     }
     // HTTP is limited to literal loopback endpoints for local MCP servers; all other upstreams require TLS.
@@ -1550,12 +1681,12 @@ mod tests {
         let address = listener.local_addr().unwrap();
         let first = TcpStream::connect(address).unwrap();
         let server = thread::spawn(move || {
-            thread::sleep(Duration::from_millis(1200));
+            thread::sleep(Duration::from_millis(1600));
             let (queued, _) = listener.accept().unwrap();
             drop(queued);
             drop(first);
             listener.set_nonblocking(true).unwrap();
-            let deadline = Instant::now() + Duration::from_secs(4);
+            let deadline = Instant::now() + Duration::from_secs(6);
             loop {
                 match listener.accept() {
                     Ok((mut stream, _)) => {
@@ -1579,7 +1710,7 @@ mod tests {
         let agent = test_agent(
             helper,
             Arc::new(transport::Cancellation::default()),
-            Duration::from_secs(3),
+            Duration::from_millis(4500),
             AuthorizationGate::new("test".into()),
         );
         let response = agent

@@ -8,6 +8,7 @@ use crate::events::{
 };
 use crate::ipc::IpcServer;
 use crate::mcp::{McpProxyContext, McpProxyServer};
+use crate::notify::{Notifier, NotifyConfig};
 use crate::policy::PolicyEngine;
 use crate::run_state::RunState;
 use crate::runs::RunLock;
@@ -93,6 +94,8 @@ pub struct Supervisor {
     fail_ipc_start_for_test: bool,
     policy_path: Option<PathBuf>,
     resolver_executable: PathBuf,
+    notify_config: NotifyConfig,
+    isolate: bool,
 }
 
 impl Supervisor {
@@ -107,6 +110,8 @@ impl Supervisor {
             fail_ipc_start_for_test: false,
             policy_path: None,
             resolver_executable: PathBuf::new(),
+            notify_config: NotifyConfig::default(),
+            isolate: false,
         }
     }
 
@@ -120,6 +125,14 @@ impl Supervisor {
 
     pub fn set_resolver_executable(&mut self, executable: PathBuf) {
         self.resolver_executable = executable;
+    }
+
+    pub fn set_notify_config(&mut self, config: NotifyConfig) {
+        self.notify_config = config;
+    }
+
+    pub fn set_isolate(&mut self, isolate: bool) {
+        self.isolate = isolate;
     }
 
     #[doc(hidden)]
@@ -230,6 +243,11 @@ impl Supervisor {
         G: FnOnce(&EventRecorder) -> Arc<dyn EventSink>,
     {
         let (policy, vault) = self.load_policy_and_secrets()?;
+        let bwrap_path = if self.isolate {
+            Some(crate::isolate::preflight()?)
+        } else {
+            None
+        };
         let recorder = self.init_run_metadata(command, args, cwd, &policy, &vault)?;
         let run_lock = RunLock::acquire(&self.run_dir)?;
         install_signal_handlers().context("failed to install signal handlers")?;
@@ -243,6 +261,13 @@ impl Supervisor {
         let mut console =
             OperatorServer::bind_at(self.console_addr, recorder.run_state(), resolver)
                 .context("failed to bind operator console")?;
+        if self.notify_config.is_enabled() {
+            approvals.set_notifier(Arc::new(Notifier::new(
+                self.notify_config,
+                vault.clone(),
+                Some(console.operator_url()),
+            )));
+        }
         if self.fail_console_start_for_test {
             console.fail_start_for_test();
         }
@@ -282,7 +307,7 @@ impl Supervisor {
         let wrapper_guard = WrapperGuard::new(wrapper_dir);
         let child_path = wrappers::wrapper_path(wrapper_guard.path(), &original_path)
             .context("failed to construct child PATH")?;
-        let child_command = build_child_command(
+        let mut child_command = build_child_command(
             command,
             args,
             cwd,
@@ -292,6 +317,18 @@ impl Supervisor {
             &socket_path,
             &token,
         );
+        if let Some(bwrap_path) = bwrap_path {
+            let spec = crate::isolate::IsolateSpec {
+                bwrap_path,
+                cwd: PathBuf::from(cwd),
+                wrapper_dir: wrapper_guard.path().to_path_buf(),
+                control_socket: socket_path.clone(),
+                child_path: child_path.to_string_lossy().into_owned(),
+                command: command.to_owned(),
+                args: args.to_vec(),
+            };
+            crate::isolate::wrap_command(&mut child_command, &spec, &token);
+        }
 
         Ok(PreparedRun {
             vault,
@@ -343,7 +380,7 @@ impl Supervisor {
         let events =
             EventWriter::new_with_vault(self.run_dir.clone(), self.run_id.clone(), vault.clone())
                 .context("failed to create private event log")?;
-        let enforcement = build_enforcement_manifest(policy);
+        let enforcement = build_enforcement_manifest(policy, self.isolate);
         let redact = |value: &str| match vault {
             Some(vault) => vault.redact(value),
             None => value.to_owned(),
@@ -756,21 +793,49 @@ struct StartedRun {
     wrapper_guard: WrapperGuard,
 }
 
-fn build_enforcement_manifest(policy: &PolicyEngine) -> EnforcementManifest {
+fn build_enforcement_manifest(policy: &PolicyEngine, isolate: bool) -> EnforcementManifest {
     let mut enforcement = EnforcementManifest::default();
+    if isolate {
+        enforcement.isolation = Some(EnforcementCapability {
+            level: EnforcementLevel::Enforced,
+            mechanism: "bubblewrap_namespaces",
+            scope: "unshared user/mount/pid/ipc/uts/net namespaces with explicit mount view",
+        });
+        enforcement.process_group_cleanup = EnforcementCapability {
+            level: EnforcementLevel::Enforced,
+            mechanism: "bwrap_pid_namespace",
+            scope: "all processes inside sandbox PID namespace (including setsid descendants)",
+        };
+    }
     if let Some(config) = policy.config() {
         enforcement.audit.scope =
             "events emitted by LegIrons; loaded secret values of at least 8 bytes are redacted";
-        enforcement.mcp_http_proxy = Some(EnforcementCapability {
-            level: EnforcementLevel::Cooperative,
-            mechanism: "loopback_http_proxy",
-            scope: "MCP traffic routed through LEGIRON_MCP_URL",
-        });
+        let has_http = config
+            .mcp
+            .servers
+            .values()
+            .any(|s| s.transport == crate::policy::McpTransport::Http);
+        let has_stdio = config
+            .mcp
+            .servers
+            .values()
+            .any(|s| s.transport == crate::policy::McpTransport::Stdio);
+        if has_http || !has_stdio {
+            enforcement.mcp_http_proxy = Some(EnforcementCapability {
+                level: EnforcementLevel::Cooperative,
+                mechanism: "loopback_http_proxy",
+                scope: "MCP traffic routed through LEGIRON_MCP_URL",
+            });
+        }
         if !config.secrets.is_empty() {
             enforcement.credential_broker = Some(EnforcementCapability {
                 level: EnforcementLevel::Enforced,
                 mechanism: "supervisor_env_scrub_inject",
-                scope: "configured environment variables marked for scrubbing; no filesystem or same-UID process isolation",
+                scope: if has_stdio {
+                    "configured environment variables scrubbed from child and injected into supervisor-spawned stdio MCP servers and HTTP upstream headers; no filesystem or same-UID process isolation"
+                } else {
+                    "configured environment variables marked for scrubbing; no filesystem or same-UID process isolation"
+                },
             });
         }
     }
@@ -837,6 +902,9 @@ fn validate_resolver_setup(policy: &PolicyEngine, executable: &Path) -> Result<(
     }
     if let Some(config) = policy.config() {
         for (name, server) in &config.mcp.servers {
+            if server.transport == crate::policy::McpTransport::Stdio {
+                continue;
+            }
             let numeric_host = server
                 .url
                 .parse::<ureq::http::Uri>()

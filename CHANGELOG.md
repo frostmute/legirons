@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Policy tooling: `legiron init [--profile generic|claude-code|codex]`, `legiron policy check <file> [--check-secrets] [--json]`, and `legiron policy explain <file> <git ... | mcp <server> <tool> [args-json]> [--json]` (#15).
+- Integration recipes under `docs/recipes/` for Claude Code, OpenAI Codex CLI, aider/terminal agents, and generic shells (#17).
+- Opt-in desktop approval notifications (`--notify` via `notify-send`/`osascript`) and terminal bell (`--bell`) with secret redaction, URL fragment stripping, and non-fatal failure logging (#16).
+- Release packaging workflow `.github/workflows/release.yml` for Linux `x86_64`/`aarch64` (`gnu`/`musl`) with SHA-256 checksums and GitHub build-provenance attestations (#18).
+- Stdio MCP server support (`transport = "stdio"`) spawned and process-group managed by the supervisor with `secret_env` injection (#19).
+- Argument-level MCP policy rules (`arg_rules` with JSON pointer `eq`, `in`, `glob`, `lt`, `gt`, policy `version = 2` compatible with `version = 1`), failing closed on type mismatches (#22).
+- Opt-in `--isolate` Linux bubblewrap design (`docs/ISOLATE_DESIGN.md`) and fail-closed launcher (`src/isolate.rs`) (#24).
+- Read-only `legiron runs list`, `legiron runs show <run-id>`, and `legiron runs tail <run-id>` commands for inspecting stored runs (#45).
+- Showcase website under `site/` with GitHub Pages deployment workflow `.github/workflows/pages.yml` (#41).
+
+### Changed
+- Stricter built-in Git defaults: force-pushes (`push.force`), destructive local ops (`reset.hard`, `clean.force`, `branch.delete_force`, `stash.drop`, `stash.clear`, `reflog.expire`, `gc.prune_now`, `filter-branch`, `filter-repo`, `checkout.discard`, `restore.discard`), and inline `-c alias.*` expansions / shell aliases (`alias.shell`) now require approval by default (#21).
+- Redesigned the embedded operator console UI to match the showcase Live Gate interface (#44).
+- Managed Git classifier now recognizes `--no-advice`, `--no-lazy-fetch`, and `--attr-source` before a subcommand (#53).
+- Upgraded dependencies: `serde` `1.0.230`, `toml` `1.2.3+spec-1.1.0`, `rustls` `0.23.49`, `uuid` `1.29.3`, `actions/configure-pages` `6`, `actions/upload-pages-artifact` `5`, `actions/deploy-pages` `5` (#46–#52).
+
+### Security
+- Terminal approval prompts redact secrets before escaping control and bidirectional formatting characters in request fields, and discard decision lines longer than 64 bytes (#53).
+- Unrecognized Git global options are denied through the managed wrapper (`git.unknown_global_option`), including when a custom policy is supplied (#53).
+
+### Fixed
+- Stabilized flaky root-exit timing tests in `tests/approval.rs` (#43) and `root_exit_closes_authorization_gate_before_approved_handler_can_allow`.
+- Increased timeout margin in `mcp::tests::immediate_address_failure_preserves_remaining_connect_budget` to handle Linux TCP SYN retransmission backoff cleanly.
+
 ## [0.1.0] - 2026-12-19
 
 First tagged release of LegIrons (`legiron`), including the core unprivileged Unix supervisor, cooperative Git/MCP policy mediation, operator console, and Phase 0 cleanup.

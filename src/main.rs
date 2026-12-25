@@ -1,5 +1,5 @@
 use clap::Parser;
-use legiron::{cli, ipc, policy, runs, supervisor, wrappers};
+use legiron::{cli, ipc, policy, runs, secrets, supervisor, wrappers};
 use std::ffi::OsString;
 use std::io::Write;
 use std::net::{IpAddr, ToSocketAddrs};
@@ -21,12 +21,15 @@ fn main() -> ExitCode {
     }
 
     let cli = cli::CliArgs::parse();
-    let (command, args, policy) = match &cli.subcommand {
+    let (command, args, policy, notify, bell, isolate) = match &cli.subcommand {
         cli::Subcommand::Run {
             command,
             args,
             policy,
-        } => (command, args, policy),
+            notify,
+            bell,
+            isolate,
+        } => (command, args, policy, *notify, *bell, *isolate),
         cli::Subcommand::Runs {
             command: cli::RunsCommand::List { limit, json },
         } => return run_list(*limit, *json),
@@ -44,6 +47,22 @@ fn main() -> ExitCode {
                     dry_run,
                 },
         } => return run_prune(older_than.as_deref(), *keep, *dry_run),
+        cli::Subcommand::Init {
+            profile,
+            output,
+            force,
+        } => return run_init(*profile, output.as_deref(), *force),
+        cli::Subcommand::Policy {
+            command:
+                cli::PolicyCommand::Check {
+                    file,
+                    check_secrets,
+                    json,
+                },
+        } => return run_policy_check(file, *check_secrets, *json),
+        cli::Subcommand::Policy {
+            command: cli::PolicyCommand::Explain { file, json, action },
+        } => return run_policy_explain(file, action, *json),
     };
     let run_id = cli.run_id();
     let run_dir = match cli.run_dir(&run_id) {
@@ -60,6 +79,11 @@ fn main() -> ExitCode {
         supervisor.set_resolver_executable(executable);
     }
     supervisor.set_policy_path(policy.clone());
+    supervisor.set_notify_config(legiron::notify::NotifyConfig {
+        desktop: notify,
+        bell,
+    });
+    supervisor.set_isolate(isolate);
     match supervisor.run(command, args, &cwd.to_string_lossy()) {
         Ok(status) => exit_status_code(status),
         Err(error) => fail(&format!("{error:#}")),
@@ -452,6 +476,162 @@ fn run_prune(older_than: Option<&str>, keep: Option<usize>, dry_run: bool) -> Ex
             report.kept.len(),
             report.skipped.len()
         );
+    }
+    ExitCode::SUCCESS
+}
+
+fn run_init(profile: cli::InitProfile, output: Option<&Path>, force: bool) -> ExitCode {
+    let template = match policy::render_policy_template(profile.as_str()) {
+        Ok(template) => template,
+        Err(error) => return fail(&format!("{error:#}")),
+    };
+    if output == Some(Path::new("-")) {
+        let stdout = std::io::stdout();
+        let mut out = stdout.lock();
+        return if out.write_all(template.as_bytes()).is_ok() {
+            ExitCode::SUCCESS
+        } else {
+            fail("failed to write policy template to stdout")
+        };
+    }
+    let dest = output.unwrap_or_else(|| Path::new("legiron.toml"));
+    if dest.exists() && !force {
+        return fail(&format!(
+            "{} already exists (pass --force to overwrite)",
+            dest.display()
+        ));
+    }
+    if let Some(parent) = dest.parent().filter(|p| !p.as_os_str().is_empty()) {
+        if let Err(error) = std::fs::create_dir_all(parent) {
+            return fail(&format!(
+                "failed to create parent directory {}: {error}",
+                parent.display()
+            ));
+        }
+    }
+    if let Err(error) = std::fs::write(dest, template) {
+        return fail(&format!("failed to write {}: {error}", dest.display()));
+    }
+    println!(
+        "wrote {} policy template to {}",
+        profile.as_str(),
+        dest.display()
+    );
+    ExitCode::SUCCESS
+}
+
+fn run_policy_check(file: &Path, check_secrets: bool, json: bool) -> ExitCode {
+    let config = match policy::PolicyConfig::from_file(file) {
+        Ok(config) => config,
+        Err(error) => {
+            if json {
+                let payload = serde_json::json!({
+                    "valid": false,
+                    "file": file.display().to_string(),
+                    "error": format!("{error:#}"),
+                });
+                println!("{payload}");
+                return ExitCode::from(1);
+            }
+            return fail(&format!("{error:#}"));
+        }
+    };
+    let warnings = config.warnings();
+    if check_secrets {
+        if let Err(error) = secrets::SecretVault::load(&config.secrets) {
+            if json {
+                let payload = serde_json::json!({
+                    "valid": false,
+                    "file": file.display().to_string(),
+                    "secrets_checked": true,
+                    "warnings": warnings,
+                    "error": format!("{error:#}"),
+                });
+                println!("{payload}");
+                return ExitCode::from(1);
+            }
+            return fail(&format!("secret check failed: {error:#}"));
+        }
+    }
+    if json {
+        let payload = serde_json::json!({
+            "valid": true,
+            "file": file.display().to_string(),
+            "version": config.version,
+            "mcp_servers": config.mcp.servers.len(),
+            "secrets": config.secrets.len(),
+            "secrets_checked": check_secrets,
+            "warnings": warnings,
+        });
+        println!("{}", serde_json::to_string_pretty(&payload).unwrap());
+        return ExitCode::SUCCESS;
+    }
+    for warning in &warnings {
+        eprintln!("legiron: warning: {}", warning.message);
+    }
+    println!(
+        "policy OK: {} (version {}, {} MCP server(s), {} secret(s), {} warning(s))",
+        file.display(),
+        config.version,
+        config.mcp.servers.len(),
+        config.secrets.len(),
+        warnings.len()
+    );
+    ExitCode::SUCCESS
+}
+
+fn run_policy_explain(file: &Path, action: &[String], json: bool) -> ExitCode {
+    let engine = match policy::PolicyEngine::from_file(file) {
+        Ok(engine) => engine,
+        Err(error) => return fail(&format!("{error:#}")),
+    };
+    let explanation = match action.first().map(String::as_str) {
+        Some("git") => {
+            let operation = policy::git_operation(action);
+            let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+            engine.explain(&policy::Action {
+                tool: "git".to_owned(),
+                operation,
+                argv: action.to_vec(),
+                cwd,
+            })
+        }
+        Some("mcp") => {
+            if action.len() != 3 && action.len() != 4 {
+                return fail(
+                    "usage: legiron policy explain <file> mcp <server> <tool> [args-json]",
+                );
+            }
+            let parsed_args = if let Some(raw) = action.get(3) {
+                match serde_json::from_str::<serde_json::Value>(raw) {
+                    Ok(value) => Some(value),
+                    Err(error) => return fail(&format!("invalid JSON arguments: {error}")),
+                }
+            } else {
+                None
+            };
+            engine.explain_mcp_with_args(&action[1], &action[2], parsed_args.as_ref())
+        }
+        Some(other) => {
+            return fail(&format!(
+                "unsupported tool `{other}`; expected `git <args...>` or `mcp <server> <tool>`"
+            ));
+        }
+        None => {
+            return fail("usage: legiron policy explain <file> <git ... | mcp <server> <tool>>")
+        }
+    };
+    if json {
+        println!("{}", serde_json::to_string_pretty(&explanation).unwrap());
+        return ExitCode::SUCCESS;
+    }
+    println!("target:     {}", explanation.target);
+    println!("decision:   {}", explanation.decision);
+    println!("rule:       {}", explanation.rule_id);
+    println!("matched_by: {}", explanation.matched_by);
+    println!("reason:     {}", explanation.reason);
+    if !explanation.shadowed_rules.is_empty() {
+        println!("shadowed:   {}", explanation.shadowed_rules.join(", "));
     }
     ExitCode::SUCCESS
 }

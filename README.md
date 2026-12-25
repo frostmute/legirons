@@ -8,13 +8,26 @@ LegIrons is an unprivileged Unix supervisor for local AI coding agents and comma
 
 ## Install
 
-Requires Linux (macOS/BSD are untested before v1.0) and Rust `1.100.0`:
+Requires Linux (macOS/BSD are untested before v1.0).
+
+### From source
+
+Requires Rust `1.100.0`:
 
 ```bash
 cargo build --locked --release
 ```
 
 The binary is `./target/release/legiron`.
+
+### Prebuilt release binaries
+
+Tag releases build Linux `x86_64`/`aarch64` (`gnu` and `musl`) tarballs with `SHA256SUMS` and GitHub build-provenance attestations via `.github/workflows/release.yml`. Verify before installing:
+
+```bash
+sha256sum -c SHA256SUMS --ignore-missing
+gh attestation verify legiron-<version>-<target>.tar.gz --repo frostmute/legirons
+```
 
 ## Quickstart
 
@@ -25,7 +38,7 @@ Run any command under supervision with built-in Git policy:
 ```
 
 - Safe read-only Git commands (`status`, `diff`, `log`, `show`, `branch`, `rev-parse`) are allowed.
-- Local and unknown Git commands are allowed and logged.
+- Local and unknown Git commands are allowed and logged; unrecognized Git global options (leading `-` before the subcommand) are denied through the managed wrapper.
 - `git push` pauses for one human decision on `/dev/tty` or the per-run operator console (`[a]` approve once, `[d]` deny, `[k]` kill run):
 
 ```text
@@ -78,17 +91,21 @@ deny = ["delete_repository"]
 
 With a policy file, the child receives `LEGIRON_MCP_URL` and `LEGIRON_MCP_TOKEN`. See [legirons.example.toml](legirons.example.toml) for a fuller example.
 
-## Pruning old runs
+## Inspecting and pruning runs
 
-Completed runs are stored under `$XDG_STATE_HOME/legiron/runs/<run-id>/` (fallback `~/.local/state/legiron/runs/<run-id>/`). Clean up old completed runs without touching live ones:
+Completed and active runs are stored under `$XDG_STATE_HOME/legiron/runs/<run-id>/` (fallback `~/.local/state/legiron/runs/<run-id>/`). Inspect them read-only or clean up old completed runs without touching live ones:
 
 ```bash
+./target/release/legiron runs list
+./target/release/legiron runs show <run-id>
+./target/release/legiron runs tail <run-id> --follow
 ./target/release/legiron runs prune --older-than 30d --keep 10 --dry-run
 ./target/release/legiron runs prune --older-than 30d --keep 10
 ```
 
 ## Documentation
 
+- [docs/recipes/](docs/recipes/README.md) — copy-paste recipes for Claude Code, Codex, aider, terminal agents, and generic shells
 - [docs/GUARANTEES.md](docs/GUARANTEES.md) — exact guarantees, non-guarantees, enforcement provenance, shutdown ordering, and verification commands
 - [docs/MCP.md](docs/MCP.md) — policy rules, cooperative MCP proxy, secret handling, redaction limits, and embedded-supervisor requirements
 - [docs/CONSOLE.md](docs/CONSOLE.md) — operator console security model, HTTP bounds, and local demonstration checklist
