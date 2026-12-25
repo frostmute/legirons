@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Integration recipes under `docs/recipes/` for Claude Code, OpenAI Codex CLI, aider/terminal agents, and generic shells (#17).
 - Policy tooling: `legiron init [--profile generic|claude-code|codex]`, `legiron policy check <file> [--check-secrets] [--json]`, and `legiron policy explain <file> <git ... | mcp <server> <tool>> [--json]` (#15).
 - Read-only `legiron runs list`, `legiron runs show <run-id>`, and `legiron runs tail <run-id>` commands for inspecting stored runs (#45).
 - Showcase website under `site/` with GitHub Pages deployment workflow `.github/workflows/pages.yml` (#41).

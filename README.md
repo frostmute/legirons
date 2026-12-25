@@ -92,6 +92,7 @@ Completed and active runs are stored under `$XDG_STATE_HOME/legiron/runs/<run-id
 
 ## Documentation
 
+- [docs/recipes/](docs/recipes/README.md) — copy-paste recipes for Claude Code, Codex, aider, terminal agents, and generic shells
 - [docs/GUARANTEES.md](docs/GUARANTEES.md) — exact guarantees, non-guarantees, enforcement provenance, shutdown ordering, and verification commands
 - [docs/MCP.md](docs/MCP.md) — policy rules, cooperative MCP proxy, secret handling, redaction limits, and embedded-supervisor requirements
 - [docs/CONSOLE.md](docs/CONSOLE.md) — operator console security model, HTTP bounds, and local demonstration checklist
