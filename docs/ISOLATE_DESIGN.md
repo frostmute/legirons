@@ -1,6 +1,6 @@
 # Hardened Linux Isolation Design (`--isolate`)
 
-Status: design + fail-closed `bwrap` launcher implemented; live namespace integration tests require a Linux host with `bubblewrap` and unprivileged user namespaces enabled.
+Status: implemented and verified with live `bubblewrap` regression tests on Linux (`tests/isolate.rs`).
 
 ## Goal
 
@@ -11,7 +11,7 @@ Turn LegIrons from a cooperative same-UID guardrail into an opt-in, namespace-en
 When `--isolate` is active, LegIrons spawns the root child inside:
 
 - `--unshare-user` (mapped to the invoking UID/GID)
-- `--unshare-mount` (explicit minimal mount table; no host `$HOME`, no `~/.ssh`, no runs directory, no secret files)
+- private mount namespace (unshared automatically by `bwrap`; no host `$HOME`, no `~/.ssh`, no runs directory, no secret files)
 - `--unshare-pid` (prevents `setsid` / process-group escapes from outliving the sandbox)
 - `--unshare-ipc`
 - `--unshare-uts`
@@ -43,7 +43,7 @@ Explicitly **not** mounted:
 Inside `--unshare-net`, the child has no route to the host network or the host loopback `127.0.0.1` MCP listener.
 
 - **Control socket:** bind-mounted directly at `/run/legiron/control.sock` (`LEGIRON_CONTROL_SOCKET=/run/legiron/control.sock`).
-- **MCP proxy (follow-up bridge required for full network-isolated MCP):** an optional supervisor-side Unix-socket-to-loopback bridge mounted at `/run/legiron/mcp.sock`, with a tiny in-sandbox loopback forwarder or Unix-socket MCP client configuration. Until that bridge lands, `--isolate` keeps `--unshare-net` strictly enabled and rejects direct egress (fail-closed).
+- **MCP proxy bridge:** when an MCP proxy is active under `--isolate`, the supervisor binds a `0600` Unix socket (`mcp.sock`) bridged to the host loopback `McpProxyServer` and bind-mounts it at `/run/legiron/mcp.sock`. Inside `--unshare-net`, `legiron --legiron-internal-mcp-bridge /run/legiron/mcp.sock -- <command>` binds an isolated `127.0.0.1:0` listener, forwards connections over the Unix socket to the host proxy, and exports `LEGIRON_MCP_URL` for the child. Direct egress to external networks or other host loopback ports remains blocked by the network namespace.
 
 ## Process containment
 
@@ -51,7 +51,7 @@ With `--unshare-pid --die-with-parent`, the child runs under `bwrap`'s tiny PID-
 
 ## Git bypass prevention
 
-To block `/usr/bin/git` bypasses inside `--isolate`, a future step can mount an explicit read-only overlay over `/usr/bin/git` (pointing to the wrapper) while providing the real Git binary only via a non-standard path reachable through a restricted capability — or keep `git` blocked unless invoked via the wrapper socket. This design leaves the mount table minimal and auditable so that bypass test cases remain explicit.
+Under `--isolate`, the host `legiron` binary is bind-mounted read-only at `/run/legiron/legiron` and overlaid read-only onto `/usr/bin/git` (and the resolved `real_git` path if distinct). `real_git` is not exposed inside the sandbox, so invoking `/usr/bin/git push` (with or without `LEGIRON_CONTROL_SOCKET` / `LEGIRON_RUN_TOKEN`) enters the `legiron` wrapper and fails closed instead of executing real Git directly. Host-side Git RPC execution for allowed Git commands inside `--isolate` is future work.
 
 ## Preflight & fail-closed contract
 
