@@ -26,6 +26,70 @@ pub enum Subcommand {
         #[command(subcommand)]
         command: RunsCommand,
     },
+    /// Scaffold a commented LegIrons policy file.
+    #[command(name = "init")]
+    Init {
+        /// Agent profile template to generate.
+        #[arg(long, value_enum, default_value_t = InitProfile::Generic)]
+        profile: InitProfile,
+        /// Destination path (defaults to `./legiron.toml`; use `-` for stdout).
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+        /// Overwrite an existing policy file.
+        #[arg(long)]
+        force: bool,
+    },
+    /// Validate and inspect LegIrons policy files without launching a command.
+    #[command(name = "policy")]
+    Policy {
+        #[command(subcommand)]
+        command: PolicyCommand,
+    },
+}
+
+#[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InitProfile {
+    Generic,
+    ClaudeCode,
+    Codex,
+}
+
+impl InitProfile {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Generic => "generic",
+            Self::ClaudeCode => "claude-code",
+            Self::Codex => "codex",
+        }
+    }
+}
+
+#[derive(Parser, Debug)]
+pub enum PolicyCommand {
+    /// Validate a policy file and warn about unreachable or shadowed rules.
+    #[command(name = "check")]
+    Check {
+        /// Path to the TOML policy file.
+        file: PathBuf,
+        /// Also verify that referenced secret env vars and files exist and are valid.
+        #[arg(long)]
+        check_secrets: bool,
+        /// Emit structured JSON instead of formatted text.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Explain how a policy evaluates a Git command or MCP tool call.
+    #[command(name = "explain")]
+    Explain {
+        /// Path to the TOML policy file.
+        file: PathBuf,
+        /// Emit structured JSON instead of formatted text.
+        #[arg(long)]
+        json: bool,
+        /// Target action: `git <args...>` or `mcp <server> <tool>`.
+        #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
+        action: Vec<String>,
+    },
 }
 
 #[derive(Parser, Debug)]

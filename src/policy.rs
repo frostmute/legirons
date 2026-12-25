@@ -185,7 +185,241 @@ impl PolicyConfig {
         }
         Ok(())
     }
+
+    pub fn warnings(&self) -> Vec<PolicyWarning> {
+        let mut warnings = Vec::new();
+        if let Some(git) = &self.cli.git {
+            collect_rule_warnings(
+                "cli.git",
+                &git.deny,
+                &git.require_approval,
+                &git.allow_and_log,
+                &git.allow,
+                &mut warnings,
+            );
+            for (tier, list) in [
+                ("deny", &git.deny),
+                ("require_approval", &git.require_approval),
+                ("allow_and_log", &git.allow_and_log),
+                ("allow", &git.allow),
+            ] {
+                for entry in list {
+                    if entry.starts_with('-') {
+                        warnings.push(PolicyWarning {
+                            scope: "cli.git".to_owned(),
+                            rule: entry.clone(),
+                            message: format!(
+                                "entry `{entry}` in `cli.git.{tier}` can never match because leading-dash Git global options are denied as `git.unknown_global_option`"
+                            ),
+                        });
+                    }
+                }
+            }
+        }
+        let mut servers: Vec<_> = self.mcp.servers.iter().collect();
+        servers.sort_by_key(|(name, _)| *name);
+        let mut used_secrets = std::collections::HashSet::new();
+        for (name, server) in servers {
+            if let Some(auth) = &server.auth {
+                used_secrets.insert(auth.secret.as_str());
+            }
+            let scope = format!("mcp.servers.{name}.rules");
+            collect_rule_warnings(
+                &scope,
+                &server.rules.deny,
+                &server.rules.require_approval,
+                &server.rules.allow_and_log,
+                &server.rules.allow,
+                &mut warnings,
+            );
+        }
+        let mut secret_names: Vec<_> = self.secrets.keys().collect();
+        secret_names.sort();
+        for name in secret_names {
+            if !used_secrets.contains(name.as_str()) {
+                warnings.push(PolicyWarning {
+                    scope: format!("secrets.{name}"),
+                    rule: name.clone(),
+                    message: format!(
+                        "secret `{name}` is declared but not referenced by any MCP server auth"
+                    ),
+                });
+            }
+        }
+        warnings
+    }
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PolicyWarning {
+    pub scope: String,
+    pub rule: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PolicyExplanation {
+    pub target: String,
+    pub decision: &'static str,
+    pub rule_id: String,
+    pub reason: String,
+    pub matched_by: String,
+    pub shadowed_rules: Vec<String>,
+}
+
+fn collect_rule_warnings(
+    scope: &str,
+    deny: &[String],
+    require_approval: &[String],
+    allow_and_log: &[String],
+    allow: &[String],
+    warnings: &mut Vec<PolicyWarning>,
+) {
+    let tiers = [
+        ("deny", deny),
+        ("require_approval", require_approval),
+        ("allow_and_log", allow_and_log),
+        ("allow", allow),
+    ];
+    let mut winner: HashMap<&str, &str> = HashMap::new();
+    for (tier, list) in tiers {
+        let mut seen_in_tier = std::collections::HashSet::new();
+        for entry in list {
+            if !seen_in_tier.insert(entry.as_str()) {
+                warnings.push(PolicyWarning {
+                    scope: scope.to_owned(),
+                    rule: entry.clone(),
+                    message: format!("duplicate entry `{entry}` in `{scope}.{tier}`"),
+                });
+                continue;
+            }
+            if let Some(higher) = winner.get(entry.as_str()) {
+                warnings.push(PolicyWarning {
+                    scope: scope.to_owned(),
+                    rule: entry.clone(),
+                    message: format!(
+                        "rule `{entry}` in `{scope}.{tier}` can never match because `{scope}.{higher}` takes precedence"
+                    ),
+                });
+            } else {
+                winner.insert(entry.as_str(), tier);
+            }
+        }
+    }
+}
+
+pub fn render_policy_template(profile: &str) -> Result<&'static str> {
+    match profile {
+        "generic" => Ok(POLICY_TEMPLATE_GENERIC),
+        "claude-code" => Ok(POLICY_TEMPLATE_CLAUDE_CODE),
+        "codex" => Ok(POLICY_TEMPLATE_CODEX),
+        other => bail!("unknown init profile `{other}` (expected generic, claude-code, or codex)"),
+    }
+}
+
+const POLICY_TEMPLATE_GENERIC: &str = r#"# LegIrons Policy & MCP Broker Configuration (profile: generic)
+# Precedence: deny > require_approval > allow_and_log > allow > default_decision
+# Fail-closed: unknown MCP servers are denied, and unrecognized Git global options are denied.
+
+version = 1
+
+[cli.git]
+allow = ["status", "diff", "log", "show", "branch", "rev-parse"]
+allow_and_log = ["add", "commit", "checkout", "switch", "restore"]
+require_approval = ["push"]
+default_decision = "allow_and_log"
+
+# Uncomment to load secrets before spawning the child (scrubbed from child env by default):
+# [secrets.github_pat]
+# source = "env"
+# var = "GITHUB_TOKEN"
+# scrub_from_child = true
+#
+# Uncomment to proxy a Streamable HTTP MCP server at $LEGIRON_MCP_URL/github:
+# [mcp.servers.github]
+# url = "https://api.githubcopilot.com/mcp/"
+# timeout_secs = 30
+# annotate_tools_list = true
+# default_decision = "require_approval"
+#
+# [mcp.servers.github.auth]
+# type = "bearer"
+# secret = "github_pat"
+#
+# [mcp.servers.github.rules]
+# allow = ["get_issue", "list_pull_requests", "get_file_contents", "search_code"]
+# allow_and_log = ["create_branch", "add_issue_comment"]
+# require_approval = ["create_pull_request", "merge_pull_request", "push_files"]
+# deny = ["delete_repository"]
+"#;
+
+const POLICY_TEMPLATE_CLAUDE_CODE: &str = r#"# LegIrons Policy & MCP Broker Configuration (profile: claude-code)
+# Run with: legiron run --policy ./legiron.toml claude
+# Precedence: deny > require_approval > allow_and_log > allow > default_decision
+
+version = 1
+
+[cli.git]
+allow = ["status", "diff", "log", "show", "branch", "rev-parse"]
+allow_and_log = ["add", "commit", "checkout", "switch", "restore", "stash", "fetch"]
+require_approval = ["push", "rebase", "reset", "clean"]
+default_decision = "allow_and_log"
+
+[secrets.github_pat]
+source = "env"
+var = "GITHUB_TOKEN"
+scrub_from_child = true
+
+[mcp.servers.github]
+url = "https://api.githubcopilot.com/mcp/"
+timeout_secs = 30
+annotate_tools_list = true
+default_decision = "require_approval"
+
+[mcp.servers.github.auth]
+type = "bearer"
+secret = "github_pat"
+
+[mcp.servers.github.rules]
+allow = ["get_issue", "list_pull_requests", "get_file_contents", "search_code"]
+allow_and_log = ["create_branch", "add_issue_comment"]
+require_approval = ["create_pull_request", "merge_pull_request", "push_files"]
+deny = ["delete_repository"]
+"#;
+
+const POLICY_TEMPLATE_CODEX: &str = r#"# LegIrons Policy & MCP Broker Configuration (profile: codex)
+# Run with: legiron run --policy ./legiron.toml codex
+# Precedence: deny > require_approval > allow_and_log > allow > default_decision
+
+version = 1
+
+[cli.git]
+allow = ["status", "diff", "log", "show", "branch", "rev-parse"]
+allow_and_log = ["add", "commit", "checkout", "switch", "restore", "fetch"]
+require_approval = ["push", "rebase", "reset", "clean"]
+default_decision = "require_approval"
+
+[secrets.github_pat]
+source = "env"
+var = "GITHUB_TOKEN"
+scrub_from_child = true
+
+[mcp.servers.github]
+url = "https://api.githubcopilot.com/mcp/"
+timeout_secs = 30
+annotate_tools_list = true
+default_decision = "require_approval"
+
+[mcp.servers.github.auth]
+type = "bearer"
+secret = "github_pat"
+
+[mcp.servers.github.rules]
+allow = ["get_issue", "list_pull_requests", "get_file_contents", "search_code"]
+allow_and_log = ["create_branch", "add_issue_comment"]
+require_approval = ["create_pull_request", "merge_pull_request", "push_files"]
+deny = ["delete_repository"]
+"#;
 
 /// Serialize JSON with object keys sorted recursively, then hash those exact bytes.
 pub fn canonicalize_json_and_hash(value: &serde_json::Value) -> (String, String) {
@@ -325,8 +559,54 @@ impl PolicyEngine {
                 reason: "MCP server is not configured".to_owned(),
             };
         };
-        let decision = policy.rules.decision(tool_name, policy.default_decision);
-        decision.to_decision(format!("mcp.{server}.{tool_name}"))
+        let matched = decide_rules(
+            tool_name,
+            &policy.rules.deny,
+            &policy.rules.require_approval,
+            &policy.rules.allow_and_log,
+            &policy.rules.allow,
+            policy.default_decision,
+        );
+        matched
+            .decision
+            .to_decision(format!("mcp.{server}.{tool_name}"))
+    }
+
+    pub fn explain_mcp(&self, server: &str, tool_name: &str) -> PolicyExplanation {
+        let target = format!("mcp {server} {tool_name}");
+        let Some(policy) = self.config.as_ref().and_then(|c| c.mcp.servers.get(server)) else {
+            return PolicyExplanation {
+                target,
+                decision: "deny",
+                rule_id: "mcp.unknown_server".to_owned(),
+                reason: "MCP server is not configured".to_owned(),
+                matched_by: "unknown_server".to_owned(),
+                shadowed_rules: Vec::new(),
+            };
+        };
+        let matched = decide_rules(
+            tool_name,
+            &policy.rules.deny,
+            &policy.rules.require_approval,
+            &policy.rules.allow_and_log,
+            &policy.rules.allow,
+            policy.default_decision,
+        );
+        let rule_id = format!("mcp.{server}.{tool_name}");
+        let decision = matched.decision.to_decision(rule_id.clone());
+        let (decision_name, reason) = decision_label_and_reason(&decision);
+        PolicyExplanation {
+            target,
+            decision: decision_name,
+            rule_id,
+            reason,
+            matched_by: matched.matched_by.to_owned(),
+            shadowed_rules: matched
+                .shadowed
+                .into_iter()
+                .map(|tier| format!("mcp.servers.{server}.rules.{tier}"))
+                .collect(),
+        }
     }
 
     pub fn mcp_policy_badge(&self, server: &str, tool_name: &str) -> &'static str {
@@ -338,32 +618,76 @@ impl PolicyEngine {
     }
 
     pub fn evaluate(&self, action: &Action) -> Decision {
+        self.evaluate_with_match(action).0
+    }
+
+    pub fn explain(&self, action: &Action) -> PolicyExplanation {
+        let (decision, matched_by, shadowed) = self.evaluate_with_match(action);
+        let (decision_name, reason) = decision_label_and_reason(&decision);
+        let rule_id = match &decision {
+            Decision::RequireApproval { rule_id, .. } | Decision::Deny { rule_id, .. } => {
+                rule_id.clone()
+            }
+            Decision::Allow | Decision::AllowAndLog => {
+                format!("{}.{}", action.tool.to_ascii_lowercase(), action.operation)
+            }
+        };
+        PolicyExplanation {
+            target: if action.argv.is_empty() {
+                format!("{} {}", action.tool, action.operation)
+            } else {
+                action.argv.join(" ")
+            },
+            decision: decision_name,
+            rule_id,
+            reason,
+            matched_by: matched_by.to_owned(),
+            shadowed_rules: shadowed
+                .into_iter()
+                .map(|tier| format!("cli.git.{tier}"))
+                .collect(),
+        }
+    }
+
+    fn evaluate_with_match(&self, action: &Action) -> (Decision, &'static str, Vec<&'static str>) {
         if !action.tool.eq_ignore_ascii_case("git") {
-            return Decision::Deny {
-                rule_id: "tool.unsupported".to_owned(),
-                reason: "only git interception is supported".to_owned(),
-            };
+            return (
+                Decision::Deny {
+                    rule_id: "tool.unsupported".to_owned(),
+                    reason: "only git interception is supported".to_owned(),
+                },
+                "unsupported_tool",
+                Vec::new(),
+            );
         }
         if action.operation.starts_with('-') {
-            return Decision::Deny {
-                rule_id: "git.unknown_global_option".to_owned(),
-                reason: "unrecognized Git global option".to_owned(),
-            };
+            return (
+                Decision::Deny {
+                    rule_id: "git.unknown_global_option".to_owned(),
+                    reason: "unrecognized Git global option".to_owned(),
+                },
+                "unknown_global_option",
+                Vec::new(),
+            );
         }
         if let Some(policy) = self.config.as_ref().and_then(|c| c.cli.git.as_ref()) {
             let operation = action.operation.to_ascii_lowercase();
-            return decide_rules(
+            let matched = decide_rules(
                 &operation,
                 &policy.deny,
                 &policy.require_approval,
                 &policy.allow_and_log,
                 &policy.allow,
                 policy.default_decision,
-            )
-            .to_decision(format!("git.{operation}"));
+            );
+            return (
+                matched.decision.to_decision(format!("git.{operation}")),
+                matched.matched_by,
+                matched.shadowed,
+            );
         }
 
-        match action.operation.to_ascii_lowercase().as_str() {
+        let decision = match action.operation.to_ascii_lowercase().as_str() {
             "status" | "diff" | "log" | "show" | "branch" | "rev-parse" => Decision::Allow,
             "add" | "commit" | "checkout" | "switch" | "restore" => Decision::AllowAndLog,
             "push" => Decision::RequireApproval {
@@ -372,20 +696,23 @@ impl PolicyEngine {
                     .to_owned(),
             },
             _ => Decision::AllowAndLog,
-        }
+        };
+        (decision, "builtin_default", Vec::new())
     }
 }
 
-impl PolicyRules {
-    fn decision(&self, name: &str, default: PolicyDecision) -> PolicyDecision {
-        decide_rules(
-            name,
-            &self.deny,
-            &self.require_approval,
-            &self.allow_and_log,
-            &self.allow,
-            default,
-        )
+struct RuleMatch {
+    decision: PolicyDecision,
+    matched_by: &'static str,
+    shadowed: Vec<&'static str>,
+}
+
+fn decision_label_and_reason(decision: &Decision) -> (&'static str, String) {
+    match decision {
+        Decision::Allow => ("allow", "allowed by policy".to_owned()),
+        Decision::AllowAndLog => ("allow_and_log", "allowed and logged by policy".to_owned()),
+        Decision::RequireApproval { reason, .. } => ("require_approval", reason.clone()),
+        Decision::Deny { reason, .. } => ("deny", reason.clone()),
     }
 }
 
@@ -396,17 +723,39 @@ fn decide_rules(
     allow_and_log: &[String],
     allow: &[String],
     default: PolicyDecision,
-) -> PolicyDecision {
-    if deny.iter().any(|rule| rule == name) {
-        PolicyDecision::Deny
-    } else if require_approval.iter().any(|rule| rule == name) {
-        PolicyDecision::RequireApproval
-    } else if allow_and_log.iter().any(|rule| rule == name) {
-        PolicyDecision::AllowAndLog
-    } else if allow.iter().any(|rule| rule == name) {
-        PolicyDecision::Allow
-    } else {
-        default
+) -> RuleMatch {
+    let tiers = [
+        ("deny", PolicyDecision::Deny, deny),
+        (
+            "require_approval",
+            PolicyDecision::RequireApproval,
+            require_approval,
+        ),
+        ("allow_and_log", PolicyDecision::AllowAndLog, allow_and_log),
+        ("allow", PolicyDecision::Allow, allow),
+    ];
+    let mut matched: Option<(&'static str, PolicyDecision)> = None;
+    let mut shadowed = Vec::new();
+    for (tier, decision, rules) in tiers {
+        if rules.iter().any(|rule| rule == name) {
+            if matched.is_none() {
+                matched = Some((tier, decision));
+            } else {
+                shadowed.push(tier);
+            }
+        }
+    }
+    match matched {
+        Some((matched_by, decision)) => RuleMatch {
+            decision,
+            matched_by,
+            shadowed,
+        },
+        None => RuleMatch {
+            decision: default,
+            matched_by: "default_decision",
+            shadowed,
+        },
     }
 }
 
@@ -497,4 +846,105 @@ deny = ["remove"]
         );
         assert_eq!(hash.len(), 64);
     }
+
+    #[test]
+    fn explain_reports_precedence_and_shadowed_rules() {
+        let source = r#"
+version = 1
+[cli.git]
+deny = ["push"]
+require_approval = ["push", "rebase"]
+allow_and_log = ["commit", "rebase"]
+allow = ["push", "status", "commit"]
+default_decision = "allow_and_log"
+[secrets.unused_secret]
+source = "env"
+var = "UNUSED_VAR"
+[mcp.servers.github]
+url = "https://example.com/mcp"
+default_decision = "require_approval"
+[mcp.servers.github.rules]
+deny = ["delete_repo", "delete_repo"]
+require_approval = ["delete_repo"]
+allow = ["get_issue"]
+"#;
+        let config: PolicyConfig = toml::from_str(source).unwrap();
+        config.validate().unwrap();
+        let warnings = config.warnings();
+        assert!(warnings
+            .iter()
+            .any(|w| w.scope == "cli.git" && w.rule == "push"));
+        assert!(warnings
+            .iter()
+            .any(|w| w.scope == "secrets.unused_secret" && w.rule == "unused_secret"));
+        assert!(warnings
+            .iter()
+            .any(|w| w.scope == "mcp.servers.github.rules" && w.message.contains("duplicate")));
+
+        let engine = PolicyEngine {
+            config: Some(config),
+        };
+        let push = engine.explain(&Action {
+            tool: "git".into(),
+            operation: "push".into(),
+            argv: vec!["git".into(), "push".into(), "origin".into(), "main".into()],
+            cwd: PathBuf::from("/tmp"),
+        });
+        assert_eq!(push.decision, "deny");
+        assert_eq!(push.matched_by, "deny");
+        assert_eq!(
+            push.shadowed_rules,
+            vec!["cli.git.require_approval", "cli.git.allow"]
+        );
+
+        let fallback = engine.explain(&Action {
+            tool: "git".into(),
+            operation: "fetch".into(),
+            argv: vec!["git".into(), "fetch".into()],
+            cwd: PathBuf::from("/tmp"),
+        });
+        assert_eq!(fallback.decision, "allow_and_log");
+        assert_eq!(fallback.matched_by, "default_decision");
+
+        let unknown_opt = engine.explain(&Action {
+            tool: "git".into(),
+            operation: "--bogus".into(),
+            argv: vec!["git".into(), "--bogus".into(), "status".into()],
+            cwd: PathBuf::from("/tmp"),
+        });
+        assert_eq!(unknown_opt.decision, "deny");
+        assert_eq!(unknown_opt.matched_by, "unknown_global_option");
+
+        let mcp_deny = engine.explain_mcp("github", "delete_repo");
+        assert_eq!(mcp_deny.decision, "deny");
+        assert_eq!(mcp_deny.matched_by, "deny");
+        assert_eq!(
+            mcp_deny.shadowed_rules,
+            vec!["mcp.servers.github.rules.require_approval"]
+        );
+
+        let mcp_default = engine.explain_mcp("github", "create_pr");
+        assert_eq!(mcp_default.decision, "require_approval");
+        assert_eq!(mcp_default.matched_by, "default_decision");
+
+        let mcp_unknown = engine.explain_mcp("missing", "tool");
+        assert_eq!(mcp_unknown.decision, "deny");
+        assert_eq!(mcp_unknown.matched_by, "unknown_server");
+    }
+
+    #[test]
+    fn init_templates_validate_without_warnings() {
+        for profile in ["generic", "claude-code", "codex"] {
+            let text = render_policy_template(profile).unwrap();
+            let config: PolicyConfig = toml::from_str(text).unwrap();
+            config.validate().unwrap();
+            assert!(
+                config.warnings().is_empty(),
+                "profile {profile} produced warnings: {:?}",
+                config.warnings()
+            );
+        }
+    }
+
+
 }
