@@ -595,10 +595,20 @@ fn run_policy_explain(file: &Path, action: &[String], json: bool) -> ExitCode {
             })
         }
         Some("mcp") => {
-            if action.len() != 3 {
-                return fail("usage: legiron policy explain <file> mcp <server> <tool>");
+            if action.len() != 3 && action.len() != 4 {
+                return fail(
+                    "usage: legiron policy explain <file> mcp <server> <tool> [args-json]",
+                );
             }
-            engine.explain_mcp(&action[1], &action[2])
+            let parsed_args = if let Some(raw) = action.get(3) {
+                match serde_json::from_str::<serde_json::Value>(raw) {
+                    Ok(value) => Some(value),
+                    Err(error) => return fail(&format!("invalid JSON arguments: {error}")),
+                }
+            } else {
+                None
+            };
+            engine.explain_mcp_with_args(&action[1], &action[2], parsed_args.as_ref())
         }
         Some(other) => {
             return fail(&format!(

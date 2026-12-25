@@ -79,6 +79,153 @@ pub struct McpAuth {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct ArgCondition {
+    pub path: String,
+    pub eq: Option<serde_json::Value>,
+    #[serde(rename = "in")]
+    pub in_values: Option<Vec<serde_json::Value>>,
+    pub glob: Option<String>,
+    pub lt: Option<f64>,
+    pub gt: Option<f64>,
+}
+
+impl ArgCondition {
+    fn operator_count(&self) -> usize {
+        usize::from(self.eq.is_some())
+            + usize::from(self.in_values.is_some())
+            + usize::from(self.glob.is_some())
+            + usize::from(self.lt.is_some())
+            + usize::from(self.gt.is_some())
+    }
+
+    fn describe(&self) -> String {
+        if let Some(value) = &self.eq {
+            format!("{} eq {value}", self.path)
+        } else if let Some(values) = &self.in_values {
+            format!(
+                "{} in {}",
+                self.path,
+                serde_json::Value::Array(values.clone())
+            )
+        } else if let Some(pattern) = &self.glob {
+            format!("{} glob \"{pattern}\"", self.path)
+        } else if let Some(bound) = self.lt {
+            format!("{} lt {bound}", self.path)
+        } else if let Some(bound) = self.gt {
+            format!("{} gt {bound}", self.path)
+        } else {
+            format!("{} (invalid)", self.path)
+        }
+    }
+
+    fn validate(&self) -> Result<()> {
+        if !self.path.starts_with('/') {
+            bail!(
+                "arg rule path `{}` must be a JSON pointer starting with '/'",
+                self.path
+            );
+        }
+        if self.operator_count() != 1 {
+            bail!(
+                "arg rule for path `{}` must specify exactly one operator (eq, in, glob, lt, gt)",
+                self.path
+            );
+        }
+        if self.lt.is_some_and(|v| !v.is_finite()) || self.gt.is_some_and(|v| !v.is_finite()) {
+            bail!(
+                "arg rule numeric bound for path `{}` must be finite",
+                self.path
+            );
+        }
+        if self.in_values.as_ref().is_some_and(Vec::is_empty) {
+            bail!(
+                "arg rule `in` list for path `{}` cannot be empty",
+                self.path
+            );
+        }
+        Ok(())
+    }
+
+    /// Returns Ok(true) if matched, Ok(false) if not matched, Err if target type mismatches operator.
+    fn evaluate(&self, args: &serde_json::Value) -> std::result::Result<bool, String> {
+        let Some(actual) = args.pointer(&self.path) else {
+            return Ok(false);
+        };
+        if let Some(expected) = &self.eq {
+            return Ok(actual == expected);
+        }
+        if let Some(allowed) = &self.in_values {
+            return Ok(allowed.iter().any(|candidate| candidate == actual));
+        }
+        if let Some(pattern) = &self.glob {
+            let Some(text) = actual.as_str() else {
+                return Err(format!(
+                    "expected string at `{}` for glob condition",
+                    self.path
+                ));
+            };
+            return Ok(glob_match(pattern, text));
+        }
+        if let Some(bound) = self.lt {
+            let Some(num) = actual.as_f64() else {
+                return Err(format!(
+                    "expected number at `{}` for lt condition",
+                    self.path
+                ));
+            };
+            return Ok(num < bound);
+        }
+        if let Some(bound) = self.gt {
+            let Some(num) = actual.as_f64() else {
+                return Err(format!(
+                    "expected number at `{}` for gt condition",
+                    self.path
+                ));
+            };
+            return Ok(num > bound);
+        }
+        Err(format!("invalid condition for `{}`", self.path))
+    }
+}
+
+fn glob_match(pattern: &str, text: &str) -> bool {
+    let p: Vec<char> = pattern.chars().collect();
+    let t: Vec<char> = text.chars().collect();
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let mut star_pi: Option<usize> = None;
+    let mut star_ti = 0usize;
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star_pi = Some(pi);
+            pi += 1;
+            star_ti = ti;
+        } else if let Some(sp) = star_pi {
+            pi = sp + 1;
+            star_ti += 1;
+            ti = star_ti;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct McpArgRule {
+    pub tool: String,
+    pub decision: PolicyDecision,
+    pub when: ArgCondition,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct McpServerPolicy {
     pub url: String,
     #[serde(default = "default_timeout")]
@@ -89,6 +236,8 @@ pub struct McpServerPolicy {
     pub auth: Option<McpAuth>,
     #[serde(default)]
     pub rules: PolicyRules,
+    #[serde(default)]
+    pub arg_rules: Vec<McpArgRule>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -152,7 +301,7 @@ impl PolicyConfig {
     }
 
     pub fn validate(&self) -> Result<()> {
-        if self.version != 1 {
+        if self.version != 1 && self.version != 2 {
             bail!("unsupported policy version {}", self.version);
         }
         for (name, spec) in &self.secrets {
@@ -170,17 +319,24 @@ impl PolicyConfig {
             }
         }
         for (name, server) in &self.mcp.servers {
-            if name.is_empty()
-                || name.contains('/')
-                || !valid_mcp_upstream(&server.url)
-                || server.timeout_secs == 0
-            {
+            if name.is_empty() || name.contains('/') || server.timeout_secs == 0 {
+                bail!("invalid MCP server {name}");
+            }
+            if !valid_mcp_upstream(&server.url) {
                 bail!("invalid MCP server {name}");
             }
             if let Some(auth) = &server.auth {
                 if auth.kind != "bearer" || !self.secrets.contains_key(&auth.secret) {
                     bail!("invalid auth or unknown secret for MCP server {name}");
                 }
+            }
+            for rule in &server.arg_rules {
+                if rule.tool.is_empty() {
+                    bail!("empty tool name in arg_rules for MCP server {name}");
+                }
+                rule.when
+                    .validate()
+                    .with_context(|| format!("invalid arg rule for MCP server {name}"))?;
             }
         }
         Ok(())
@@ -798,26 +954,35 @@ impl PolicyEngine {
     }
 
     pub fn evaluate_mcp(&self, server: &str, tool_name: &str) -> Decision {
+        self.evaluate_mcp_with_args(server, tool_name, None)
+    }
+
+    pub fn evaluate_mcp_with_args(
+        &self,
+        server: &str,
+        tool_name: &str,
+        args: Option<&serde_json::Value>,
+    ) -> Decision {
         let Some(policy) = self.config.as_ref().and_then(|c| c.mcp.servers.get(server)) else {
             return Decision::Deny {
                 rule_id: "mcp.unknown_server".to_owned(),
                 reason: "MCP server is not configured".to_owned(),
             };
         };
-        let matched = decide_rules(
-            tool_name,
-            &policy.rules.deny,
-            &policy.rules.require_approval,
-            &policy.rules.allow_and_log,
-            &policy.rules.allow,
-            policy.default_decision,
-        );
-        matched
-            .decision
-            .to_decision(format!("mcp.{server}.{tool_name}"))
+        let (decision, _, _) = evaluate_mcp_policy(server, tool_name, policy, args);
+        decision
     }
 
     pub fn explain_mcp(&self, server: &str, tool_name: &str) -> PolicyExplanation {
+        self.explain_mcp_with_args(server, tool_name, None)
+    }
+
+    pub fn explain_mcp_with_args(
+        &self,
+        server: &str,
+        tool_name: &str,
+        args: Option<&serde_json::Value>,
+    ) -> PolicyExplanation {
         let target = format!("mcp {server} {tool_name}");
         let Some(policy) = self.config.as_ref().and_then(|c| c.mcp.servers.get(server)) else {
             return PolicyExplanation {
@@ -829,28 +994,21 @@ impl PolicyEngine {
                 shadowed_rules: Vec::new(),
             };
         };
-        let matched = decide_rules(
-            tool_name,
-            &policy.rules.deny,
-            &policy.rules.require_approval,
-            &policy.rules.allow_and_log,
-            &policy.rules.allow,
-            policy.default_decision,
-        );
-        let rule_id = format!("mcp.{server}.{tool_name}");
-        let decision = matched.decision.to_decision(rule_id.clone());
+        let (decision, matched_by, shadowed) = evaluate_mcp_policy(server, tool_name, policy, args);
+        let rule_id = match &decision {
+            Decision::RequireApproval { rule_id, .. } | Decision::Deny { rule_id, .. } => {
+                rule_id.clone()
+            }
+            Decision::Allow | Decision::AllowAndLog => format!("mcp.{server}.{tool_name}"),
+        };
         let (decision_name, reason) = decision_label_and_reason(&decision);
         PolicyExplanation {
             target,
             decision: decision_name,
             rule_id,
             reason,
-            matched_by: matched.matched_by.to_owned(),
-            shadowed_rules: matched
-                .shadowed
-                .into_iter()
-                .map(|tier| format!("mcp.servers.{server}.rules.{tier}"))
-                .collect(),
+            matched_by,
+            shadowed_rules: shadowed,
         }
     }
 
@@ -1019,6 +1177,92 @@ fn decision_label_and_reason(decision: &Decision) -> (&'static str, String) {
         Decision::RequireApproval { reason, .. } => ("require_approval", reason.clone()),
         Decision::Deny { reason, .. } => ("deny", reason.clone()),
     }
+}
+
+fn decision_rank(decision: PolicyDecision) -> u8 {
+    match decision {
+        PolicyDecision::Deny => 4,
+        PolicyDecision::RequireApproval => 3,
+        PolicyDecision::AllowAndLog => 2,
+        PolicyDecision::Allow => 1,
+    }
+}
+
+fn evaluate_mcp_policy(
+    server: &str,
+    tool_name: &str,
+    policy: &McpServerPolicy,
+    args: Option<&serde_json::Value>,
+) -> (Decision, String, Vec<String>) {
+    let base = decide_rules(
+        tool_name,
+        &policy.rules.deny,
+        &policy.rules.require_approval,
+        &policy.rules.allow_and_log,
+        &policy.rules.allow,
+        policy.default_decision,
+    );
+    let mut best: Option<(PolicyDecision, String)> = if base.matched_by != "default_decision" {
+        Some((base.decision, base.matched_by.to_owned()))
+    } else {
+        None
+    };
+    let mut shadowed: Vec<String> = base
+        .shadowed
+        .into_iter()
+        .map(|tier| format!("mcp.servers.{server}.rules.{tier}"))
+        .collect();
+
+    if let Some(args) = args {
+        for (index, rule) in policy.arg_rules.iter().enumerate() {
+            if rule.tool != tool_name {
+                continue;
+            }
+            match rule.when.evaluate(args) {
+                Ok(true) => {
+                    let label = format!("arg_rules[{index}] ({})", rule.when.describe());
+                    match &best {
+                        Some((current, _))
+                            if decision_rank(rule.decision) <= decision_rank(*current) =>
+                        {
+                            shadowed.push(label);
+                        }
+                        Some((_, prev_label)) => {
+                            shadowed.push(prev_label.clone());
+                            best = Some((rule.decision, label));
+                        }
+                        None => {
+                            best = Some((rule.decision, label));
+                        }
+                    }
+                }
+                Ok(false) => {}
+                Err(reason) => {
+                    return (
+                        Decision::Deny {
+                            rule_id: "mcp.arg_type_mismatch".to_owned(),
+                            reason,
+                        },
+                        format!(
+                            "arg_rules[{index}] (type mismatch: {})",
+                            rule.when.describe()
+                        ),
+                        shadowed,
+                    );
+                }
+            }
+        }
+    }
+
+    let (chosen, matched_by) = match best {
+        Some((decision, label)) => (decision, label),
+        None => (policy.default_decision, "default_decision".to_owned()),
+    };
+    (
+        chosen.to_decision(format!("mcp.{server}.{tool_name}")),
+        matched_by,
+        shadowed,
+    )
 }
 
 fn decide_rules(
@@ -1337,5 +1581,112 @@ allow = ["get_issue"]
         }
     }
 
+    #[test]
+    fn mcp_arg_rules_evaluate_operators_precedence_and_fail_closed_on_type_mismatch() {
+        let source = r#"
+version = 2
+[mcp.servers.github]
+url = "https://example.com/mcp"
+default_decision = "require_approval"
 
+[[mcp.servers.github.arg_rules]]
+tool = "push_files"
+decision = "allow"
+when = { path = "/repo", in = ["owner/repo-a", "owner/repo-b"] }
+
+[[mcp.servers.github.arg_rules]]
+tool = "push_files"
+decision = "deny"
+when = { path = "/branch", glob = "release/*" }
+
+[[mcp.servers.github.arg_rules]]
+tool = "create_refund"
+decision = "allow"
+when = { path = "/amount", lt = 50 }
+
+[[mcp.servers.github.arg_rules]]
+tool = "create_refund"
+decision = "require_approval"
+when = { path = "/amount", gt = 49 }
+
+[[mcp.servers.github.arg_rules]]
+tool = "set_flag"
+decision = "deny"
+when = { path = "/flag", eq = true }
+"#;
+        let config: PolicyConfig = toml::from_str(source).unwrap();
+        config.validate().unwrap();
+        let engine = PolicyEngine {
+            config: Some(config),
+        };
+
+        let allowed = engine.explain_mcp_with_args(
+            "github",
+            "push_files",
+            Some(&serde_json::json!({"repo": "owner/repo-a", "branch": "feat/x"})),
+        );
+        assert_eq!(allowed.decision, "allow");
+        assert!(allowed.matched_by.starts_with("arg_rules[0]"));
+
+        // Higher-severity deny overrides matching allow rule.
+        let denied = engine.explain_mcp_with_args(
+            "github",
+            "push_files",
+            Some(&serde_json::json!({"repo": "owner/repo-a", "branch": "release/v1"})),
+        );
+        assert_eq!(denied.decision, "deny");
+        assert!(denied.matched_by.starts_with("arg_rules[1]"));
+        assert!(!denied.shadowed_rules.is_empty());
+
+        // Type mismatch fails closed.
+        let mismatch = engine.explain_mcp_with_args(
+            "github",
+            "create_refund",
+            Some(&serde_json::json!({"amount": "not-a-number"})),
+        );
+        assert_eq!(mismatch.decision, "deny");
+        assert_eq!(mismatch.rule_id, "mcp.arg_type_mismatch");
+
+        let glob_mismatch = engine.explain_mcp_with_args(
+            "github",
+            "push_files",
+            Some(&serde_json::json!({"repo": "owner/repo-a", "branch": 123})),
+        );
+        assert_eq!(glob_mismatch.decision, "deny");
+        assert_eq!(glob_mismatch.rule_id, "mcp.arg_type_mismatch");
+
+        // Numeric boundaries.
+        assert_eq!(
+            engine.evaluate_mcp_with_args(
+                "github",
+                "create_refund",
+                Some(&serde_json::json!({"amount": 25})),
+            ),
+            Decision::Allow
+        );
+        assert!(matches!(
+            engine.evaluate_mcp_with_args(
+                "github",
+                "create_refund",
+                Some(&serde_json::json!({"amount": 75})),
+            ),
+            Decision::RequireApproval { .. }
+        ));
+
+        // eq operator.
+        assert!(matches!(
+            engine.evaluate_mcp_with_args(
+                "github",
+                "set_flag",
+                Some(&serde_json::json!({"flag": true})),
+            ),
+            Decision::Deny { .. }
+        ));
+
+        // Missing field falls back to default_decision.
+        assert!(matches!(
+            engine.evaluate_mcp_with_args("github", "push_files", Some(&serde_json::json!({}))),
+            Decision::RequireApproval { .. }
+        ));
+    }
 }

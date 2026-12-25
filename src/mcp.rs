@@ -635,7 +635,9 @@ fn handle(
                 );
                 return;
             }
-            let decision = context.policy.evaluate_mcp(server_id, tool);
+            let decision = context
+                .policy
+                .evaluate_mcp_with_args(server_id, tool, Some(&args));
             let mut approval_id = None;
             match decision {
                 Decision::Deny { rule_id, reason } => {
