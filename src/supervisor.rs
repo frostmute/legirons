@@ -278,7 +278,7 @@ impl Supervisor {
             token.clone(),
             Arc::clone(&audit),
             approvals.client(),
-            real_git,
+            real_git.clone(),
         )
         .context("failed to bind run control socket")?;
         ipc.set_policy(Arc::clone(&policy));
@@ -307,6 +307,23 @@ impl Supervisor {
         let wrapper_guard = WrapperGuard::new(wrapper_dir);
         let child_path = wrappers::wrapper_path(wrapper_guard.path(), &original_path)
             .context("failed to construct child PATH")?;
+        let mcp_bridge = if bwrap_path.is_some() {
+            match &mcp {
+                Some(proxy) => {
+                    let bridge_sock = socket_dir.as_ref().map_or_else(
+                        || self.run_dir.join("mcp.sock"),
+                        |dir| dir.path.join("mcp.sock"),
+                    );
+                    Some(
+                        crate::isolate::McpUnixBridge::start(bridge_sock, proxy.addr())
+                            .context("failed to start isolated MCP Unix bridge")?,
+                    )
+                }
+                None => None,
+            }
+        } else {
+            None
+        };
         let mut child_command = build_child_command(
             command,
             args,
@@ -318,11 +335,20 @@ impl Supervisor {
             &token,
         );
         if let Some(bwrap_path) = bwrap_path {
+            let legiron_exe = if !self.resolver_executable.as_os_str().is_empty() {
+                Some(self.resolver_executable.clone())
+            } else {
+                std::env::current_exe().ok()
+            };
             let spec = crate::isolate::IsolateSpec {
                 bwrap_path,
+                legiron_exe,
+                real_git: Some(real_git),
                 cwd: PathBuf::from(cwd),
                 wrapper_dir: wrapper_guard.path().to_path_buf(),
                 control_socket: socket_path.clone(),
+                mcp_socket: mcp_bridge.as_ref().map(|b| b.socket_path().to_path_buf()),
+                mcp_token: mcp.as_ref().map(|p| p.token().to_owned()),
                 child_path: child_path.to_string_lossy().into_owned(),
                 command: command.to_owned(),
                 args: args.to_vec(),
@@ -340,6 +366,7 @@ impl Supervisor {
             token,
             ipc,
             mcp,
+            mcp_bridge,
             wrapper_guard,
             child_command,
         })
@@ -478,6 +505,7 @@ impl Supervisor {
             socket_dir: prepared.socket_dir,
             ipc: prepared.ipc,
             mcp: prepared.mcp,
+            mcp_bridge: prepared.mcp_bridge,
             wrapper_guard: prepared.wrapper_guard,
         };
         if let Err(error) = started.console.start() {
@@ -600,6 +628,9 @@ impl Supervisor {
             started.ipc.shutdown(),
             "failed to shut down run control socket",
         );
+        if let Some(bridge) = started.mcp_bridge.as_mut() {
+            bridge.shutdown();
+        }
         if let Some(dir) = &started.socket_dir {
             capture_error(
                 &mut cleanup_error,
@@ -775,6 +806,7 @@ struct PreparedRun {
     token: String,
     ipc: IpcServer,
     mcp: Option<McpProxyServer>,
+    mcp_bridge: Option<crate::isolate::McpUnixBridge>,
     wrapper_guard: WrapperGuard,
     child_command: Command,
 }
@@ -790,6 +822,7 @@ struct StartedRun {
     socket_dir: Option<SocketDirectory>,
     ipc: IpcServer,
     mcp: Option<McpProxyServer>,
+    mcp_bridge: Option<crate::isolate::McpUnixBridge>,
     wrapper_guard: WrapperGuard,
 }
 

@@ -16,6 +16,24 @@ fn main() -> ExitCode {
         return run_internal_resolver();
     }
 
+    if std::env::args_os().nth(1).as_deref()
+        == Some(std::ffi::OsStr::new(
+            legiron::isolate::INTERNAL_MCP_BRIDGE_FLAG,
+        ))
+    {
+        let args: Vec<String> = std::env::args().skip(2).collect();
+        if args.len() < 3 || args[1] != "--" {
+            return fail("invalid internal MCP bridge arguments");
+        }
+        let sock = PathBuf::from(&args[0]);
+        let cmd = &args[2];
+        let cmd_args = &args[3..];
+        return match legiron::isolate::run_internal_mcp_bridge(&sock, cmd, cmd_args) {
+            Ok(code) => ExitCode::from(code.clamp(0, 255) as u8),
+            Err(error) => fail(&format!("internal MCP bridge failed: {error:#}")),
+        };
+    }
+
     if wrappers::detect_wrapper_mode() {
         return run_git_wrapper();
     }

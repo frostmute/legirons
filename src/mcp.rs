@@ -259,6 +259,9 @@ impl McpProxyServer {
         })
     }
 
+    pub fn addr(&self) -> SocketAddrV4 {
+        self.address
+    }
     pub fn url(&self) -> String {
         format!("http://{}/mcp", self.address)
     }

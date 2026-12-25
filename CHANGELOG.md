@@ -14,7 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Release packaging workflow `.github/workflows/release.yml` for Linux `x86_64`/`aarch64` (`gnu`/`musl`) with SHA-256 checksums and GitHub build-provenance attestations (#18).
 - Stdio MCP server support (`transport = "stdio"`) spawned and process-group managed by the supervisor with `secret_env` injection (#19).
 - Argument-level MCP policy rules (`arg_rules` with JSON pointer `eq`, `in`, `glob`, `lt`, `gt`, policy `version = 2` compatible with `version = 1`), failing closed on type mismatches (#22).
-- Opt-in `--isolate` Linux bubblewrap design (`docs/ISOLATE_DESIGN.md`) and fail-closed launcher (`src/isolate.rs`) (#24).
+- Opt-in `--isolate` Linux bubblewrap design (`docs/ISOLATE_DESIGN.md`), fail-closed launcher (`src/isolate.rs`), `/usr/bin/git` read-only overlay, Unix-socket-to-loopback MCP bridge, and live namespace regression tests (`tests/isolate.rs`) (#24).
 - Read-only `legiron runs list`, `legiron runs show <run-id>`, and `legiron runs tail <run-id>` commands for inspecting stored runs (#45).
 - Showcase website under `site/` with GitHub Pages deployment workflow `.github/workflows/pages.yml` (#41).
 
