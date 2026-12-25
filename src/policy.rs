@@ -484,13 +484,20 @@ pub struct PolicyEngine {
     config: Option<PolicyConfig>,
 }
 pub fn git_operation(argv: &[String]) -> String {
+    git_subcommand_and_args(argv).0
+}
+
+/// Parse global options and return the lowercased subcommand plus remaining args.
+pub fn git_subcommand_and_args(argv: &[String]) -> (String, &[String]) {
     let mut index = usize::from(argv.first().is_some_and(|argument| argument == "git"));
     while let Some(argument) = argv.get(index).map(String::as_str) {
         match argument {
             "--" => {
-                return argv
+                let op = argv
                     .get(index + 1)
                     .map_or_else(String::new, |value| value.to_ascii_lowercase());
+                let rest = argv.get(index + 2..).unwrap_or(&[]);
+                return (op, rest);
             }
             "--no-lazy-fetch"
             | "--no-advice"
@@ -509,7 +516,7 @@ pub fn git_operation(argv: &[String]) -> String {
             "-C" | "-c" | "--git-dir" | "--work-tree" | "--namespace" | "--exec-path"
             | "--config-env" | "--super-prefix" | "--attr-source" => {
                 if argv.get(index + 1).is_none() {
-                    return String::new();
+                    return (String::new(), &[]);
                 }
                 index += 2;
             }
@@ -531,10 +538,248 @@ pub fn git_operation(argv: &[String]) -> String {
             {
                 index += 1;
             }
-            value => return value.to_ascii_lowercase(),
+            value => {
+                let rest = argv.get(index + 1..).unwrap_or(&[]);
+                return (value.to_ascii_lowercase(), rest);
+            }
         }
     }
-    String::new()
+    (String::new(), &[])
+}
+
+fn has_short_flag(arg: &str, flag: char) -> bool {
+    arg.starts_with('-') && !arg.starts_with("--") && arg.len() > 1 && arg[1..].contains(flag)
+}
+
+fn inline_git_aliases(argv: &[String]) -> HashMap<String, String> {
+    let mut aliases = HashMap::new();
+    let mut index = usize::from(argv.first().is_some_and(|a| a == "git"));
+    while let Some(arg) = argv.get(index).map(String::as_str) {
+        if arg == "--" {
+            break;
+        }
+        if arg == "-c" {
+            if let Some(kv) = argv.get(index + 1) {
+                if let Some((key, val)) = kv.split_once('=') {
+                    if let Some(name) = key
+                        .strip_prefix("alias.")
+                        .or_else(|| key.strip_prefix("ALIAS."))
+                    {
+                        aliases.insert(name.to_ascii_lowercase(), val.to_owned());
+                    }
+                }
+            }
+            index += 2;
+            continue;
+        }
+        if let Some(kv) = arg.strip_prefix("-c") {
+            if let Some((key, val)) = kv.split_once('=') {
+                if let Some(name) = key.strip_prefix("alias.") {
+                    aliases.insert(name.to_ascii_lowercase(), val.to_owned());
+                }
+            }
+            index += 1;
+            continue;
+        }
+        if [
+            "--no-lazy-fetch",
+            "--no-advice",
+            "--no-pager",
+            "--paginate",
+            "-p",
+            "-P",
+            "--no-replace-objects",
+            "--bare",
+            "--literal-pathspecs",
+            "--no-literal-pathspecs",
+            "--glob-pathspecs",
+            "--noglob-pathspecs",
+            "--icase-pathspecs",
+            "--no-optional-locks",
+        ]
+        .contains(&arg)
+        {
+            index += 1;
+        } else if [
+            "-C",
+            "--git-dir",
+            "--work-tree",
+            "--namespace",
+            "--exec-path",
+            "--config-env",
+            "--super-prefix",
+            "--attr-source",
+        ]
+        .contains(&arg)
+        {
+            index += 2;
+        } else if arg.starts_with("-C")
+            || [
+                "--git-dir=",
+                "--work-tree=",
+                "--namespace=",
+                "--exec-path=",
+                "--config-env=",
+                "--super-prefix=",
+                "--attr-source=",
+            ]
+            .iter()
+            .any(|p| arg.starts_with(p))
+        {
+            index += 1;
+        } else {
+            break;
+        }
+    }
+    aliases
+}
+
+/// Classify a Git invocation into a deterministic operation key.
+/// Distinguishes force pushes, destructive local ops, and inline `-c alias.*` expansions.
+pub fn git_classified_operation(argv: &[String]) -> String {
+    let aliases = inline_git_aliases(argv);
+    let (mut op, mut rest_owned): (String, Vec<String>) = {
+        let (op, rest) = git_subcommand_and_args(argv);
+        (op, rest.to_vec())
+    };
+    for _ in 0..4 {
+        let Some(expansion) = aliases.get(&op) else {
+            break;
+        };
+        if expansion.trim_start().starts_with('!') {
+            return "alias.shell".to_owned();
+        }
+        let mut expanded = vec!["git".to_owned()];
+        expanded.extend(expansion.split_whitespace().map(str::to_owned));
+        expanded.extend(rest_owned.iter().cloned());
+        let (next_op, next_rest) = git_subcommand_and_args(&expanded);
+        op = next_op;
+        rest_owned = next_rest.to_vec();
+    }
+    classify_git_subcommand(&op, &rest_owned)
+}
+
+fn classify_git_subcommand(op: &str, args: &[String]) -> String {
+    let mut after_double_dash = false;
+    match op {
+        "push" => {
+            let mut positionals = 0usize;
+            for arg in args {
+                if !after_double_dash && arg == "--" {
+                    after_double_dash = true;
+                    continue;
+                }
+                if !after_double_dash {
+                    if arg == "--force"
+                        || arg == "--force-with-lease"
+                        || arg.starts_with("--force-with-lease=")
+                        || arg == "--force-if-includes"
+                        || has_short_flag(arg, 'f')
+                    {
+                        return "push.force".to_owned();
+                    }
+                    if arg.starts_with('-') {
+                        continue;
+                    }
+                }
+                positionals += 1;
+                if positionals >= 2 && arg.starts_with('+') {
+                    return "push.force".to_owned();
+                }
+            }
+            "push".to_owned()
+        }
+        "reset" => {
+            for arg in args {
+                if arg == "--" {
+                    break;
+                }
+                if arg == "--hard" || arg == "--merge" {
+                    return "reset.hard".to_owned();
+                }
+            }
+            "reset".to_owned()
+        }
+        "clean" => {
+            for arg in args {
+                if arg == "--" {
+                    break;
+                }
+                if arg == "--force" || has_short_flag(arg, 'f') {
+                    return "clean.force".to_owned();
+                }
+            }
+            "clean".to_owned()
+        }
+        "branch" => {
+            for arg in args {
+                if arg == "--" {
+                    break;
+                }
+                if has_short_flag(arg, 'D') {
+                    return "branch.delete_force".to_owned();
+                }
+            }
+            "branch".to_owned()
+        }
+        "stash" => match args.first().map(String::as_str) {
+            Some("drop") => "stash.drop".to_owned(),
+            Some("clear") => "stash.clear".to_owned(),
+            _ => "stash".to_owned(),
+        },
+        "reflog" => match args.first().map(String::as_str) {
+            Some("expire") => "reflog.expire".to_owned(),
+            _ => "reflog".to_owned(),
+        },
+        "gc" => {
+            for arg in args {
+                if arg == "--" {
+                    break;
+                }
+                if arg == "--prune=now" {
+                    return "gc.prune_now".to_owned();
+                }
+            }
+            "gc".to_owned()
+        }
+        "checkout" => {
+            if let Some(pos) = args.iter().position(|arg| arg == "--") {
+                if args[pos + 1..].iter().any(|arg| arg == ".") {
+                    return "checkout.discard".to_owned();
+                }
+            }
+            "checkout".to_owned()
+        }
+        "restore" => {
+            let mut staged_only = false;
+            let mut discards_dot = false;
+            for arg in args {
+                if !after_double_dash && arg == "--" {
+                    after_double_dash = true;
+                    continue;
+                }
+                if !after_double_dash && (arg == "--staged" || arg == "-S") {
+                    staged_only = true;
+                    continue;
+                }
+                if !after_double_dash && arg == "--worktree" {
+                    staged_only = false;
+                    continue;
+                }
+                if arg == "." {
+                    discards_dot = true;
+                }
+            }
+            if discards_dot && !staged_only {
+                "restore.discard".to_owned()
+            } else {
+                "restore".to_owned()
+            }
+        }
+        "filter-branch" => "filter-branch".to_owned(),
+        "filter-repo" => "filter-repo".to_owned(),
+        other => other.to_owned(),
+    }
 }
 
 impl PolicyEngine {
@@ -670,30 +915,90 @@ impl PolicyEngine {
                 Vec::new(),
             );
         }
+        let base_op = action.operation.to_ascii_lowercase();
+        let classified = if action.argv.is_empty() {
+            base_op.clone()
+        } else {
+            git_classified_operation(&action.argv)
+        };
         if let Some(policy) = self.config.as_ref().and_then(|c| c.cli.git.as_ref()) {
-            let operation = action.operation.to_ascii_lowercase();
-            let matched = decide_rules(
-                &operation,
-                &policy.deny,
-                &policy.require_approval,
-                &policy.allow_and_log,
-                &policy.allow,
-                policy.default_decision,
-            );
+            let matched = if classified != base_op {
+                let specific = decide_rules(
+                    &classified,
+                    &policy.deny,
+                    &policy.require_approval,
+                    &policy.allow_and_log,
+                    &policy.allow,
+                    policy.default_decision,
+                );
+                if specific.matched_by != "default_decision" {
+                    (specific, classified.clone())
+                } else {
+                    let fallback = decide_rules(
+                        &base_op,
+                        &policy.deny,
+                        &policy.require_approval,
+                        &policy.allow_and_log,
+                        &policy.allow,
+                        policy.default_decision,
+                    );
+                    if fallback.matched_by != "default_decision" {
+                        (fallback, base_op)
+                    } else {
+                        (specific, classified)
+                    }
+                }
+            } else {
+                (
+                    decide_rules(
+                        &classified,
+                        &policy.deny,
+                        &policy.require_approval,
+                        &policy.allow_and_log,
+                        &policy.allow,
+                        policy.default_decision,
+                    ),
+                    classified,
+                )
+            };
             return (
-                matched.decision.to_decision(format!("git.{operation}")),
-                matched.matched_by,
-                matched.shadowed,
+                matched.0.decision.to_decision(format!("git.{}", matched.1)),
+                matched.0.matched_by,
+                matched.0.shadowed,
             );
         }
 
-        let decision = match action.operation.to_ascii_lowercase().as_str() {
+        let decision = match classified.as_str() {
             "status" | "diff" | "log" | "show" | "branch" | "rev-parse" => Decision::Allow,
             "add" | "commit" | "checkout" | "switch" | "restore" => Decision::AllowAndLog,
             "push" => Decision::RequireApproval {
                 rule_id: "git.push".to_owned(),
                 reason: "remote repository modification requires explicit operator approval"
                     .to_owned(),
+            },
+            "push.force" => Decision::RequireApproval {
+                rule_id: "git.push.force".to_owned(),
+                reason:
+                    "force-push rewrites remote history and requires explicit operator approval"
+                        .to_owned(),
+            },
+            "reset.hard"
+            | "clean.force"
+            | "branch.delete_force"
+            | "stash.drop"
+            | "stash.clear"
+            | "reflog.expire"
+            | "gc.prune_now"
+            | "filter-branch"
+            | "filter-repo"
+            | "checkout.discard"
+            | "restore.discard" => Decision::RequireApproval {
+                rule_id: format!("git.{classified}"),
+                reason: "destructive Git operation requires explicit operator approval".to_owned(),
+            },
+            "alias.shell" => Decision::RequireApproval {
+                rule_id: "git.alias.shell".to_owned(),
+                reason: "shell Git alias requires explicit operator approval".to_owned(),
             },
             _ => Decision::AllowAndLog,
         };
@@ -942,6 +1247,92 @@ allow = ["get_issue"]
                 config.warnings().is_empty(),
                 "profile {profile} produced warnings: {:?}",
                 config.warnings()
+            );
+        }
+    }
+
+    #[test]
+    fn stricter_git_defaults_classify_force_push_destructive_ops_and_inline_aliases() {
+        let engine = PolicyEngine::new();
+        let cases: &[(&[&str], &str)] = &[
+            (&["git", "push", "origin", "main"], "git.push"),
+            (
+                &["git", "push", "--force", "origin", "main"],
+                "git.push.force",
+            ),
+            (&["git", "push", "-f", "origin", "main"], "git.push.force"),
+            (&["git", "push", "-uf", "origin", "main"], "git.push.force"),
+            (
+                &["git", "push", "--force-with-lease", "origin", "main"],
+                "git.push.force",
+            ),
+            (
+                &["git", "push", "origin", "+refs/heads/main:refs/heads/main"],
+                "git.push.force",
+            ),
+            (&["git", "reset", "--hard", "HEAD~1"], "git.reset.hard"),
+            (&["git", "clean", "-fd"], "git.clean.force"),
+            (&["git", "clean", "-fdx"], "git.clean.force"),
+            (
+                &["git", "branch", "-D", "old-branch"],
+                "git.branch.delete_force",
+            ),
+            (&["git", "stash", "drop"], "git.stash.drop"),
+            (&["git", "stash", "clear"], "git.stash.clear"),
+            (&["git", "reflog", "expire", "--all"], "git.reflog.expire"),
+            (&["git", "gc", "--prune=now"], "git.gc.prune_now"),
+            (&["git", "filter-branch", "--all"], "git.filter-branch"),
+            (
+                &["git", "filter-repo", "--path", "secret"],
+                "git.filter-repo",
+            ),
+            (&["git", "checkout", "--", "."], "git.checkout.discard"),
+            (&["git", "restore", "."], "git.restore.discard"),
+            (
+                &["git", "-c", "alias.boom=!rm -rf /", "boom"],
+                "git.alias.shell",
+            ),
+            (
+                &["git", "-c", "alias.fp=push --force", "fp", "origin", "main"],
+                "git.push.force",
+            ),
+        ];
+        for (argv, expected_rule) in cases {
+            let owned: Vec<String> = argv.iter().map(|s| (*s).to_owned()).collect();
+            let action = Action {
+                tool: "git".into(),
+                operation: git_operation(&owned),
+                argv: owned,
+                cwd: PathBuf::from("/tmp"),
+            };
+            assert!(
+                matches!(engine.evaluate(&action), Decision::RequireApproval { ref rule_id, .. } if rule_id == expected_rule),
+                "expected {expected_rule} for {argv:?}, got {:?}",
+                engine.evaluate(&action)
+            );
+        }
+
+        // Non-destructive variants stay allowed/allowed-and-logged.
+        for argv in [
+            &["git", "restore", "--staged", "."][..],
+            &["git", "branch", "-d", "merged"][..],
+            &["git", "clean", "-n"][..],
+            &["git", "reset", "--soft", "HEAD~1"][..],
+        ] {
+            let owned: Vec<String> = argv.iter().map(|s| (*s).to_owned()).collect();
+            let action = Action {
+                tool: "git".into(),
+                operation: git_operation(&owned),
+                argv: owned,
+                cwd: PathBuf::from("/tmp"),
+            };
+            assert!(
+                matches!(
+                    engine.evaluate(&action),
+                    Decision::Allow | Decision::AllowAndLog
+                ),
+                "unexpected denial/approval for {argv:?}: {:?}",
+                engine.evaluate(&action)
             );
         }
     }

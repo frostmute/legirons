@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Showcase website under `site/` with GitHub Pages deployment workflow `.github/workflows/pages.yml` (#41).
 
 ### Changed
+- Stricter built-in Git defaults: force-pushes (`push.force`), destructive local ops (`reset.hard`, `clean.force`, `branch.delete_force`, `stash.drop`, `stash.clear`, `reflog.expire`, `gc.prune_now`, `filter-branch`, `filter-repo`, `checkout.discard`, `restore.discard`), and inline `-c alias.*` expansions / shell aliases (`alias.shell`) now require approval by default (#21).
 - Redesigned the embedded operator console UI to match the showcase Live Gate interface (#44).
 - Managed Git classifier now recognizes `--no-advice`, `--no-lazy-fetch`, and `--attr-source` before a subcommand (#53).
 - Upgraded dependencies: `serde` `1.0.230`, `toml` `1.2.3+spec-1.1.0`, `rustls` `0.23.49`, `uuid` `1.29.3`, `actions/configure-pages` `6`, `actions/upload-pages-artifact` `5`, `actions/deploy-pages` `5` (#46–#52).
