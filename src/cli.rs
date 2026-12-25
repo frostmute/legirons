@@ -23,6 +23,9 @@ pub enum Subcommand {
         /// Ring the terminal bell when an approval becomes active (off by default).
         #[arg(long)]
         bell: bool,
+        /// Run the child inside a Linux bubblewrap namespace sandbox (fails closed if unavailable).
+        #[arg(long)]
+        isolate: bool,
         command: String,
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,

@@ -4,6 +4,7 @@ pub mod console;
 pub mod control;
 pub mod events;
 pub mod ipc;
+pub mod isolate;
 pub mod mcp;
 pub mod notify;
 pub mod policy;

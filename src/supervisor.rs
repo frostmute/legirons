@@ -95,6 +95,7 @@ pub struct Supervisor {
     policy_path: Option<PathBuf>,
     resolver_executable: PathBuf,
     notify_config: NotifyConfig,
+    isolate: bool,
 }
 
 impl Supervisor {
@@ -110,6 +111,7 @@ impl Supervisor {
             policy_path: None,
             resolver_executable: PathBuf::new(),
             notify_config: NotifyConfig::default(),
+            isolate: false,
         }
     }
 
@@ -129,6 +131,9 @@ impl Supervisor {
         self.notify_config = config;
     }
 
+    pub fn set_isolate(&mut self, isolate: bool) {
+        self.isolate = isolate;
+    }
 
     #[doc(hidden)]
     pub fn set_console_addr_for_test(&mut self, address: SocketAddrV4) {
@@ -238,6 +243,11 @@ impl Supervisor {
         G: FnOnce(&EventRecorder) -> Arc<dyn EventSink>,
     {
         let (policy, vault) = self.load_policy_and_secrets()?;
+        let bwrap_path = if self.isolate {
+            Some(crate::isolate::preflight()?)
+        } else {
+            None
+        };
         let recorder = self.init_run_metadata(command, args, cwd, &policy, &vault)?;
         let run_lock = RunLock::acquire(&self.run_dir)?;
         install_signal_handlers().context("failed to install signal handlers")?;
@@ -297,7 +307,7 @@ impl Supervisor {
         let wrapper_guard = WrapperGuard::new(wrapper_dir);
         let child_path = wrappers::wrapper_path(wrapper_guard.path(), &original_path)
             .context("failed to construct child PATH")?;
-        let child_command = build_child_command(
+        let mut child_command = build_child_command(
             command,
             args,
             cwd,
@@ -307,6 +317,18 @@ impl Supervisor {
             &socket_path,
             &token,
         );
+        if let Some(bwrap_path) = bwrap_path {
+            let spec = crate::isolate::IsolateSpec {
+                bwrap_path,
+                cwd: PathBuf::from(cwd),
+                wrapper_dir: wrapper_guard.path().to_path_buf(),
+                control_socket: socket_path.clone(),
+                child_path: child_path.to_string_lossy().into_owned(),
+                command: command.to_owned(),
+                args: args.to_vec(),
+            };
+            crate::isolate::wrap_command(&mut child_command, &spec, &token);
+        }
 
         Ok(PreparedRun {
             vault,
@@ -358,7 +380,7 @@ impl Supervisor {
         let events =
             EventWriter::new_with_vault(self.run_dir.clone(), self.run_id.clone(), vault.clone())
                 .context("failed to create private event log")?;
-        let enforcement = build_enforcement_manifest(policy);
+        let enforcement = build_enforcement_manifest(policy, self.isolate);
         let redact = |value: &str| match vault {
             Some(vault) => vault.redact(value),
             None => value.to_owned(),
@@ -771,8 +793,20 @@ struct StartedRun {
     wrapper_guard: WrapperGuard,
 }
 
-fn build_enforcement_manifest(policy: &PolicyEngine) -> EnforcementManifest {
+fn build_enforcement_manifest(policy: &PolicyEngine, isolate: bool) -> EnforcementManifest {
     let mut enforcement = EnforcementManifest::default();
+    if isolate {
+        enforcement.isolation = Some(EnforcementCapability {
+            level: EnforcementLevel::Enforced,
+            mechanism: "bubblewrap_namespaces",
+            scope: "unshared user/mount/pid/ipc/uts/net namespaces with explicit mount view",
+        });
+        enforcement.process_group_cleanup = EnforcementCapability {
+            level: EnforcementLevel::Enforced,
+            mechanism: "bwrap_pid_namespace",
+            scope: "all processes inside sandbox PID namespace (including setsid descendants)",
+        };
+    }
     if let Some(config) = policy.config() {
         enforcement.audit.scope =
             "events emitted by LegIrons; loaded secret values of at least 8 bytes are redacted";

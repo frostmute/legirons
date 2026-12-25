@@ -21,14 +21,15 @@ fn main() -> ExitCode {
     }
 
     let cli = cli::CliArgs::parse();
-    let (command, args, policy, notify, bell) = match &cli.subcommand {
+    let (command, args, policy, notify, bell, isolate) = match &cli.subcommand {
         cli::Subcommand::Run {
             command,
             args,
             policy,
             notify,
             bell,
-        } => (command, args, policy, *notify, *bell),
+            isolate,
+        } => (command, args, policy, *notify, *bell, *isolate),
         cli::Subcommand::Runs {
             command: cli::RunsCommand::List { limit, json },
         } => return run_list(*limit, *json),
@@ -82,6 +83,7 @@ fn main() -> ExitCode {
         desktop: notify,
         bell,
     });
+    supervisor.set_isolate(isolate);
     match supervisor.run(command, args, &cwd.to_string_lossy()) {
         Ok(status) => exit_status_code(status),
         Err(error) => fail(&format!("{error:#}")),
