@@ -70,6 +70,12 @@ fn main() -> ExitCode {
             output,
             force,
         } => return run_init(*profile, output.as_deref(), *force),
+        cli::Subcommand::Setup {
+            profile,
+            output,
+            edit,
+            isolate,
+        } => return run_setup(*profile, output.as_deref(), *edit, *isolate),
         cli::Subcommand::Policy {
             command:
                 cli::PolicyCommand::Check {
@@ -398,6 +404,67 @@ fn run_show(selector: &str, json: bool) -> ExitCode {
         "\nCounts:   approvals={} denials={} mcp_calls={}",
         detail.approvals, detail.denials, detail.mcp_calls
     );
+    let intercepted_git = detail
+        .events
+        .iter()
+        .filter(|event| {
+            event
+                .get("event")
+                .and_then(|e| e.get("tool"))
+                .and_then(serde_json::Value::as_str)
+                == Some("git")
+        })
+        .count();
+    let intercepted_mcp = detail
+        .events
+        .iter()
+        .filter(|event| {
+            event
+                .get("event")
+                .and_then(|e| e.get("type"))
+                .and_then(serde_json::Value::as_str)
+                == Some("mcp.completed")
+        })
+        .count();
+    let _ = writeln!(out, "\nPOST-RUN REVIEW");
+    let _ = writeln!(out, "  Intercepted Git actions: {intercepted_git}");
+    let _ = writeln!(out, "  Completed proxied MCP calls: {intercepted_mcp}");
+    let _ = writeln!(
+        out,
+        "  Approvals granted / denied: {} / {}",
+        detail.approvals, detail.denials
+    );
+    if let Some(manifest) = detail
+        .metadata
+        .as_ref()
+        .and_then(|meta| meta.get("enforcement"))
+        .and_then(serde_json::Value::as_object)
+    {
+        for key in ["git", "mcp_http_proxy"] {
+            if let Some(info) = manifest.get(key) {
+                let level = info
+                    .get("level")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("unknown");
+                if level == "cooperative" {
+                    let seen = if key == "git" {
+                        intercepted_git > 0
+                    } else {
+                        intercepted_mcp > 0
+                    };
+                    let _ = writeln!(
+                        out,
+                        "  {key}: cooperative; {}",
+                        if seen {
+                            "managed traffic observed"
+                        } else {
+                            "no managed traffic observed; bypass cannot be ruled out"
+                        }
+                    );
+                }
+            }
+        }
+    }
     let _ = writeln!(out, "\nEvents ({}):", detail.events.len());
     for event in &detail.events {
         if writeln!(out, "  {}", runs::format_event_line(event)).is_err() {
@@ -535,6 +602,72 @@ fn run_init(profile: cli::InitProfile, output: Option<&Path>, force: bool) -> Ex
         profile.as_str(),
         dest.display()
     );
+    ExitCode::SUCCESS
+}
+
+fn run_setup(
+    profile: Option<cli::InitProfile>,
+    output: Option<&Path>,
+    edit: bool,
+    isolate: bool,
+) -> ExitCode {
+    use std::io::{self, BufRead};
+    let stdin = io::stdin();
+    let mut input = stdin.lock();
+    let profile = profile.unwrap_or_else(|| {
+        eprintln!("\n╭─ LEGIRONS / SETUP ─────────────────────────╮\n│ Choose your agent profile                  │\n│  1  Generic command                        │\n│  2  Claude Code                             │\n│  3  OpenAI Codex CLI                        │\n╰────────────────────────────────────────────╯");
+        eprint!("Profile [1-3] (default 1): ");
+        let mut line = String::new(); let _ = input.read_line(&mut line);
+        match line.trim() { "2" => cli::InitProfile::ClaudeCode, "3" => cli::InitProfile::Codex, _ => cli::InitProfile::Generic }
+    });
+    let dest = output.unwrap_or_else(|| Path::new("legiron.toml"));
+    if dest.exists() {
+        eprintln!("Policy already exists: {}", dest.display());
+        eprint!("Use it (u), replace from profile (r), or quit (q)? [u] ");
+        let mut line = String::new();
+        let _ = input.read_line(&mut line);
+        match line.trim() {
+            "r" => {}
+            "q" => return ExitCode::from(1),
+            _ => {
+                if let Err(error) = policy::PolicyConfig::from_file(dest) {
+                    return fail(&format!("existing policy is invalid: {error:#}"));
+                }
+                return print_setup_summary(profile, dest, isolate);
+            }
+        }
+    }
+    let code = run_init(profile, Some(dest), true);
+    if code != ExitCode::SUCCESS {
+        return code;
+    }
+    if edit {
+        let Some(editor) = std::env::var_os("EDITOR") else {
+            return fail("set EDITOR or omit --edit");
+        };
+        match std::process::Command::new(editor).arg(dest).status() {
+            Ok(status) if status.success() => {}
+            Ok(status) => return fail(&format!("editor exited with {status}")),
+            Err(error) => return fail(&format!("could not start editor: {error}")),
+        }
+    }
+    if let Err(error) = policy::PolicyConfig::from_file(dest) {
+        return fail(&format!("policy validation failed: {error:#}"));
+    }
+    print_setup_summary(profile, dest, isolate)
+}
+
+fn print_setup_summary(profile: cli::InitProfile, dest: &Path, isolate: bool) -> ExitCode {
+    println!("\n╭─ READY TO LAUNCH ──────────────────────────╮\n│ Profile: {:<34}│\n│ Policy:  {:<34}│\n│ Isolation: {:<32}│\n╰────────────────────────────────────────────╯", profile.as_str(), dest.display(), if isolate { "ON (Linux bubblewrap; no network)" } else { "OFF (cooperative Git/MCP controls)" });
+    let _ = policy::PolicyConfig::from_file(dest);
+    println!("\nReview/edit policy: {}", dest.display());
+    println!("Validate: legiron policy check {}", dest.display());
+    println!(
+        "Launch:   legiron run {}--policy {} <agent> [args...]",
+        if isolate { "--isolate " } else { "" },
+        dest.display()
+    );
+    println!("\nCooperative Git/MCP wrappers can be bypassed by alternate paths. --isolate adds a Linux namespace boundary and blocks network access.");
     ExitCode::SUCCESS
 }
 
