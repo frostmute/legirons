@@ -1,0 +1,54 @@
+# LegIrons Policy & MCP Broker Configuration
+# Fail-closed by default: unknown MCP servers are denied, and unmatched tools
+# fall back to each server's `default_decision`.
+
+version = 1
+
+[cli.git]
+allow = ["status", "diff", "log", "show", "branch", "rev-parse"]
+allow_and_log = ["add", "commit", "checkout", "switch", "restore"]
+require_approval = ["push"]
+default_decision = "allow_and_log"
+
+# Named secrets loaded by supervisor BEFORE spawning child, then scrubbed from child env
+[secrets.github_pat]
+source = "env"
+var = "GITHUB_TOKEN"
+scrub_from_child = true
+
+[secrets.stripe_live]
+source = "env"
+var = "STRIPE_API_KEY"
+scrub_from_child = true
+
+# Upstream Streamable HTTP MCP servers proxied on 127.0.0.1:<ephemeral-port>/mcp/<id>
+[mcp.servers.github]
+url = "https://api.githubcopilot.com/mcp/"
+timeout_secs = 30
+annotate_tools_list = true
+default_decision = "require_approval"
+
+[mcp.servers.github.auth]
+type = "bearer"
+secret = "github_pat"
+
+[mcp.servers.github.rules]
+allow = ["get_issue", "list_pull_requests", "get_file_contents", "search_code"]
+allow_and_log = ["create_branch", "add_issue_comment"]
+require_approval = ["create_pull_request", "merge_pull_request", "push_files"]
+deny = ["delete_repository"]
+
+[mcp.servers.stripe]
+url = "https://mcp.stripe.com/"
+timeout_secs = 20
+annotate_tools_list = true
+default_decision = "deny"
+
+[mcp.servers.stripe.auth]
+type = "bearer"
+secret = "stripe_live"
+
+[mcp.servers.stripe.rules]
+allow = ["list_customers", "retrieve_balance"]
+require_approval = ["create_refund"]
+deny = ["delete_customer"]

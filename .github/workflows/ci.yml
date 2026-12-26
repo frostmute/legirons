@@ -1,0 +1,87 @@
+name: Linux checks
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  dco:
+    name: DCO sign-off
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Check Signed-off-by trailers
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          missing=0
+          for sha in $(git rev-list --no-merges "${BASE_SHA}..${HEAD_SHA}"); do
+            if ! git show -s --format=%B "$sha" | grep -q '^Signed-off-by: '; then
+              echo "::error::Commit $sha is missing a Signed-off-by trailer (use git commit -s)"
+              missing=1
+            fi
+          done
+          exit "$missing"
+
+  verify:
+    name: Verify (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@fb72c7dba8678c49f2203198a77b99871dcab9f6 # 1.100.0
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          key: ${{ matrix.os }}
+      - name: Check formatting
+        if: matrix.os == 'ubuntu-24.04'
+        run: cargo fmt --check
+      - name: Check Clippy
+        if: matrix.os == 'ubuntu-24.04'
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Run tests
+        run: cargo test --locked --all-targets -- --test-threads=1
+      - name: Build release
+        run: cargo build --locked --release
+      - name: Install MCP client
+        if: matrix.os == 'ubuntu-24.04'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/legiron-mcp"
+          "$RUNNER_TEMP/legiron-mcp/bin/pip" install 'mcp==1.26.0'
+      - name: Exercise MCP client
+        if: matrix.os == 'ubuntu-24.04'
+        run: '"$RUNNER_TEMP/legiron-mcp/bin/python" tests/mcp_client_smoke.py target/release/legiron'
+
+  build-aarch64:
+    name: Build (aarch64-unknown-linux-gnu)
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@fb72c7dba8678c49f2203198a77b99871dcab9f6 # 1.100.0
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          key: ubuntu-24.04-arm-aarch64
+      - name: Build release
+        run: cargo build --locked --release --target aarch64-unknown-linux-gnu
+
+  deny:
+    name: cargo-deny
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: EmbarkStudios/cargo-deny-action@v2.1.5
+        with:
+          command: check advisories bans licenses sources
