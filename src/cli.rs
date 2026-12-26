@@ -48,6 +48,22 @@ pub enum Subcommand {
         #[arg(long)]
         force: bool,
     },
+    /// Guided setup for an agent profile and policy.
+    #[command(name = "setup")]
+    Setup {
+        /// Agent profile to configure (generic, claude-code, codex).
+        #[arg(long, value_enum)]
+        profile: Option<InitProfile>,
+        /// Policy destination (defaults to ./legiron.toml).
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+        /// Open the generated policy in $EDITOR after setup.
+        #[arg(long)]
+        edit: bool,
+        /// Include --isolate in the printed launch command.
+        #[arg(long)]
+        isolate: bool,
+    },
     /// Validate and inspect LegIrons policy files without launching a command.
     #[command(name = "policy")]
     Policy {

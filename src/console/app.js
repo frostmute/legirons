@@ -235,7 +235,12 @@
       );
       const mechanism = createElement("p", "manifest-item__mechanism", text(cap.mechanism));
       const scope = createElement("p", "manifest-item__scope", text(cap.scope));
-      item.append(head, mechanism, scope);
+      const explanation = normalizedLevel === "enforced"
+        ? "LegIrons applies this boundary to the stated scope."
+        : normalizedLevel === "cooperative"
+          ? "Requests through this managed path are checked; alternate paths may bypass it."
+          : "LegIrons records this activity but does not block it.";
+      item.append(head, createElement("p", "manifest-item__meaning", explanation), mechanism, scope);
       fragmentNode.append(item);
     }
 

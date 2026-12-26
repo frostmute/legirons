@@ -39,6 +39,10 @@
   <main class="shell">
     <div class="cockpit">
       <div class="cockpit__main">
+        <section id="approval-panel" class="panel approval-panel" aria-labelledby="approval-heading">
+          <div class="chrome"><div class="chrome__left"><span class="chrome__index">01</span><h2 id="approval-heading">Attention / Approval Gate</h2></div><span id="approval-ttl" class="ttl-pill tabular">IDLE</span></div>
+          <div class="approval-body"><div class="approval-state-row"><span class="approval-state-label">Gate state</span><span id="approval-state" class="approval-state">None pending</span></div><div id="approval-empty" class="approval-empty"><p class="approval-empty__title">No pending approval.</p><p class="approval-empty__copy">Sensitive actions pause here for one decision.</p></div><div id="approval-request" class="approval-request" hidden><p class="approval-alert">Review this exact action before it runs</p><dl class="approval-details"><div><dt id="approval-argv-label">Exact action</dt><dd><code id="approval-argv"></code></dd></div><div><dt id="approval-cwd-label">Working directory</dt><dd><code id="approval-cwd"></code></dd></div><div><dt>Rule</dt><dd><code id="approval-rule"></code></dd></div><div><dt>Why it paused</dt><dd id="approval-reason"></dd></div><div><dt>Approval ID</dt><dd><code id="approval-id"></code></dd></div></dl><p class="approval-alert">Approve Once allows only this exact action. Deny blocks it. Kill stops the run.</p></div><div class="approval-actions"><button id="approve-button" class="button button--approve" type="button" disabled>Approve Once</button><button id="deny-button" class="button button--deny" type="button" disabled>Deny</button></div></div>
+        </section>
         <section class="panel run-panel" aria-labelledby="run-heading">
           <div class="chrome">
             <div class="chrome__left">
@@ -92,7 +96,7 @@
         </section>
       </div>
 
-      <aside id="approval-panel" class="panel approval-panel" aria-labelledby="approval-heading">
+      <aside class="panel approval-panel" aria-labelledby="approval-heading-legacy" hidden>
         <div class="chrome">
           <div class="chrome__left">
             <span class="chrome__index">03</span>
