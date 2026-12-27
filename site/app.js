@@ -481,31 +481,31 @@
   /* ── 7. Interactive Architecture Node Inspector ───────────── */
   const archInfo = {
     child: {
-      badge: 'Enforced (PGID)',
+      badge: 'Enforced',
       badgeClass: 'level-badge--enforced',
-      file: 'src/supervisor.rs',
+      file: 'src/supervisor.rs · src/isolate.rs',
       title: 'Agent Child (PGID Root)',
-      body: 'Launched in a fresh Unix process group using <code>setpgid</code> semantics with scrubbed secrets and a private <code>wrappers/</code> directory prepended to <code>PATH</code>. Signals <code>SIGINT</code> and <code>SIGTERM</code> forward cleanly to that exact group.',
-      fail: 'Exit codes 130 / 143 preserved; unexpected launch error fails closed.',
-      limit: 'Runs as the same UID; deliberate <code>setsid</code> escapes the original PGID.',
+      body: 'Launched in a fresh Unix process group using <code>setpgid</code> semantics with scrubbed secrets and a private <code>wrappers/</code> directory prepended to <code>PATH</code>. Opt-in <code>--isolate</code> wraps execution in Linux <code>bubblewrap</code> user, mount, PID, IPC, UTS, and network namespaces with <code>--die-with-parent</code>.',
+      fail: 'Exit codes 130 / 143 preserved; missing <code>bwrap</code> or user namespaces under <code>--isolate</code> fail closed.',
+      limit: 'In default mode, runs as the same UID and <code>setsid</code> escapes the original PGID.',
     },
     git: {
       badge: 'Cooperative',
       badgeClass: 'level-badge--cooperative',
-      file: 'src/wrappers.rs · src/ipc.rs',
+      file: 'src/wrappers.rs · src/policy.rs · src/ipc.rs',
       title: 'Managed wrappers/git',
-      body: 'A symlink to canonical <code>legiron</code> placed first in child <code>PATH</code>. Before running real Git, it authenticates over a <code>0600</code> Unix socket validated with <code>SO_PEERCRED</code> (Linux) or <code>getpeereid</code> (BSD/macOS) and verifies exact argv/cwd match.',
+      body: 'A symlink to canonical <code>legiron</code> placed first in child <code>PATH</code> (and overlaid onto <code>/usr/bin/git</code> under <code>--isolate</code>). Force-pushes, destructive local ops, and shell aliases require approval by default; unrecognized global options are denied as <code>git.unknown_global_option</code>.',
       fail: 'Disconnect, malformed frame, non-UTF-8 argv, or audit failure prevents real Git exec.',
-      limit: 'Absolute <code>/usr/bin/git</code>, altered <code>PATH</code>, or Git aliases bypass interception.',
+      limit: 'Without <code>--isolate</code>, absolute <code>/usr/bin/git</code> or altered <code>PATH</code> bypasses interception.',
     },
     mcp: {
       badge: 'Cooperative',
       badgeClass: 'level-badge--cooperative',
-      file: 'src/mcp.rs',
-      title: 'Loopback MCP Proxy',
-      body: 'Ephemeral <code>127.0.0.1</code> Streamable HTTP proxy accepting POST, GET, and DELETE. Evaluates <code>tools/call</code> before forwarding, binds approvals to recursively key-sorted canonical JSON + SHA-256 hash, and injects zeroizing upstream bearer secrets.',
-      fail: 'Unknown servers denied; closing the authorization gate cancels active upstream work.',
-      limit: 'Cannot block clients that bypass <code>LEGIRON_MCP_URL</code> directly, or retract already-delivered bytes.',
+      file: 'src/mcp.rs · src/mcp/stdio.rs',
+      title: 'MCP Proxy & Stdio Servers',
+      body: 'Ephemeral <code>127.0.0.1</code> Streamable HTTP proxy (bridged via <code>mcp.sock</code> under <code>--isolate</code>) plus supervisor-spawned <code>transport = "stdio"</code> servers with <code>secret_env</code> injection. Evaluates <code>tools/call</code> with canonical JSON SHA-256 hashing and policy v2 <code>arg_rules</code>.',
+      fail: 'Unknown servers and arg type mismatches fail closed; closing the authorization gate cancels active upstream work.',
+      limit: 'Without <code>--isolate</code>, cannot block clients that bypass <code>LEGIRON_MCP_URL</code> directly.',
     },
     dns: {
       badge: 'Cancellable',
@@ -519,27 +519,27 @@
     coordinator: {
       badge: 'Enforced (FIFO)',
       badgeClass: 'level-badge--enforced',
-      file: 'src/approval.rs · src/console.rs',
+      file: 'src/approval.rs · src/console.rs · src/notify.rs',
       title: 'Shared ApprovalCoordinator',
-      body: 'Serializes terminal (<code>/dev/tty</code>) and web (<code>127.0.0.1/#token=</code>) decisions through one first-winner transition. Runs <code>tcflush(TCIFLUSH)</code> before prompting so prewritten <code>a\\n</code> cannot approve an action.',
+      body: 'Serializes terminal (<code>/dev/tty</code>) and web (<code>127.0.0.1/#token=</code>) decisions through one first-winner transition. Runs <code>tcflush(TCIFLUSH)</code>, redacts secrets, escapes control/bidi chars, and discards decision lines &gt; 64 bytes. Opt-in <code>--notify</code> / <code>--bell</code> alert on pending approvals.',
       fail: 'Missing terminal with no web resolver denies immediately; 5-minute queue-inclusive TTL expires closed.',
       limit: 'Token is readable by same-UID processes inspecting terminal output or browser memory.',
     },
     cleanup: {
-      badge: 'Enforced (PGID)',
+      badge: 'Enforced',
       badgeClass: 'level-badge--enforced',
-      file: 'src/supervisor.rs',
+      file: 'src/supervisor.rs · src/isolate.rs',
       title: 'Bounded TERM → KILL Sweep',
-      body: 'After root exit or Kill, closes authorization and console gates first, cancels pending approvals, probes only the saved negative PGID, sends <code>SIGTERM</code>, polls, and escalates to <code>SIGKILL</code> if members remain.',
+      body: 'After root exit or Kill, closes authorization and console gates first, cancels pending approvals, probes only the saved negative PGID, sends <code>SIGTERM</code>, polls, and escalates to <code>SIGKILL</code>. Under <code>--isolate</code>, <code>bwrap_pid_namespace</code> terminates every descendant inside the sandbox PID namespace.',
       fail: 'Every cleanup leg (audit, socket inode check, wrapper unlink, console, run.lock) runs independently.',
-      limit: 'Does not crawl descendant PIDs; processes that called <code>setsid</code> survive by design.',
+      limit: 'In default mode, processes that called <code>setsid</code> survive by design (proven by regression test).',
     },
     audit: {
       badge: 'Observe · 0600',
       badgeClass: 'level-badge--observe',
       file: 'src/events.rs · src/runs.rs',
       title: 'events.jsonl & metadata.json',
-      body: 'Exclusively created with final-component no-follow and exact descriptor modes. Writes flow through one retained <code>O_APPEND</code> descriptor held under a mutex across <code>write_all</code> and <code>sync_data</code>.',
+      body: 'Exclusively created with final-component no-follow and exact descriptor modes. Writes flow through one retained <code>O_APPEND</code> descriptor held under a mutex across <code>write_all</code> and <code>sync_data</code>. Read-only inspection via <code>runs list</code>, <code>runs show</code> (with post-run review), and <code>runs tail</code>.',
       fail: 'Any write/sync failure permanently poisons the writer; subsequent managed actions fail closed.',
       limit: 'Not tamper-proof against same-UID direct inode modification, rename, or unlink.',
     },
@@ -582,20 +582,20 @@
   /* ── 8. Quickstart Tabs ───────────────────────────────────── */
   const qsSnippets = {
     install: {
-      label: 'build release binary (Linux + Rust 1.100.0)',
-      code: 'cargo build --locked --release\n# Output: ./target/release/legiron',
+      label: 'build from source or verify prebuilt release tarball',
+      code: 'cargo build --locked --release\n# Output: ./target/release/legiron\n# Release tarballs include SHA256SUMS + gh attestation verify',
+    },
+    setup: {
+      label: 'guided setup, policy validation, and rule explanation',
+      code: 'legiron setup\nlegiron init --profile claude-code\nlegiron policy check ./legiron.toml --check-secrets\nlegiron policy explain ./legiron.toml git push origin main',
     },
     run: {
-      label: 'default built-in Git policy (no policy file needed)',
-      code: './target/release/legiron run sh -c \\\n  \'git status; git diff; git push origin main\'',
+      label: 'supervised run with policy, notifications, or opt-in --isolate',
+      code: 'legiron run --policy ./legiron.toml --notify claude\n# Opt-in Linux bubblewrap isolation (blocks direct network egress):\nlegiron run --isolate --policy ./legiron.toml claude',
     },
-    policy: {
-      label: 'custom Git + MCP proxy + secret scrubbing',
-      code: 'export GITHUB_TOKEN="ghp_..."\n./target/release/legiron run \\\n  --policy ./legirons.example.toml claude',
-    },
-    prune: {
-      label: 'non-recursive retention cleanup (skips live run.lock)',
-      code: './target/release/legiron runs prune --older-than 30d --keep 10 --dry-run\n./target/release/legiron runs prune --older-than 30d --keep 10',
+    review: {
+      label: 'read-only run inspection, post-run review, and safe pruning',
+      code: 'legiron runs list\nlegiron runs show latest\nlegiron runs tail latest --follow\nlegiron runs prune --older-than 30d --keep 10 --dry-run',
     },
   };
 

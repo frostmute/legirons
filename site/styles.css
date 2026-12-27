@@ -1116,6 +1116,10 @@ main {
   display: none;
 }
 
+.mcard--wide {
+  grid-column: 1 / -1;
+}
+
 .mcard__top {
   display: flex;
   align-items: center;

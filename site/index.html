@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
-  <meta name="description" content="LegIrons — unprivileged Unix supervisor for cooperative Git/MCP policy mediation, one-shot human approvals, durable local audit logs, and original process-group cleanup. Scope, not marketing.">
+  <meta name="description" content="LegIrons — unprivileged Unix supervisor for cooperative Git and HTTP/stdio MCP policy mediation, one-shot human approvals, durable local audit logs, process-group cleanup, and opt-in Linux bubblewrap isolation. Scope, not marketing.">
   <title>LegIrons — Put local agents in irons.</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230b0e0d'/%3E%3Ccircle cx='12' cy='16' r='6.5' fill='none' stroke='%2369d2c4' stroke-width='2.6'/%3E%3Ccircle cx='20' cy='16' r='6.5' fill='none' stroke='%23f2f4ee' stroke-width='2.6'/%3E%3C/svg%3E">
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -106,12 +106,12 @@
           <div class="signal-chip">
             <span class="level-dot level-dot--enforced"></span>
             <span class="mono">ENFORCED</span>
-            <span class="signal-chip__desc">Process group &amp; env scrub</span>
+            <span class="signal-chip__desc">PGID, env scrub, opt-in <code>--isolate</code></span>
           </div>
           <div class="signal-chip">
             <span class="level-dot level-dot--cooperative"></span>
             <span class="mono">COOPERATIVE</span>
-            <span class="signal-chip__desc">Git PATH wrapper &amp; MCP proxy</span>
+            <span class="signal-chip__desc">Git wrapper &amp; HTTP/stdio MCP</span>
           </div>
           <div class="signal-chip">
             <span class="level-dot level-dot--observe"></span>
@@ -266,8 +266,8 @@
               Most agent guardrails blur visibility with containment. LegIrons refuses to. Every capability is labeled <strong>Observe</strong>, <strong>Cooperative</strong>, or <strong>Enforced</strong> &mdash; with its exact OS mechanism and scope.
             </p>
             <div class="filter-pills" role="tablist" aria-label="Filter capabilities by enforcement level">
-              <button class="filter-pill is-active" type="button" role="tab" aria-selected="true" data-filter="all">All (6)</button>
-              <button class="filter-pill" type="button" role="tab" aria-selected="false" data-filter="enforced">Enforced (3)</button>
+              <button class="filter-pill is-active" type="button" role="tab" aria-selected="true" data-filter="all">All (7)</button>
+              <button class="filter-pill" type="button" role="tab" aria-selected="false" data-filter="enforced">Enforced (4)</button>
               <button class="filter-pill" type="button" role="tab" aria-selected="false" data-filter="cooperative">Cooperative (2)</button>
               <button class="filter-pill" type="button" role="tab" aria-selected="false" data-filter="observe">Observe (1)</button>
             </div>
@@ -290,8 +290,8 @@
                 <span class="level-badge level-badge--enforced">Enforced</span>
               </div>
               <h3>Process-group cleanup</h3>
-              <p class="mcard__mech mono">unix_process_group_signaling</p>
-              <p class="mcard__scope">Terminates members remaining in the exact saved original PGID via bounded <code>TERM</code> &rarr; <code>KILL</code> escalation. Never crawls PIDs.</p>
+              <p class="mcard__mech mono">unix_process_group_signaling &middot; bwrap_pid_namespace</p>
+              <p class="mcard__scope">By default terminates members remaining in the saved original PGID via bounded <code>TERM</code> &rarr; <code>KILL</code>. With <code>--isolate</code>, the sandbox PID namespace also tears down <code>setsid</code> descendants.</p>
             </article>
 
             <article class="mcard reveal" data-level="enforced">
@@ -301,7 +301,7 @@
               </div>
               <h3>Credential broker</h3>
               <p class="mcard__mech mono">supervisor_env_scrub_inject</p>
-              <p class="mcard__scope">Loads configured secrets into zeroizing memory, scrubs env vars from child before spawn, and injects bearer auth upstream. No filesystem isolation.</p>
+              <p class="mcard__scope">Loads configured secrets into zeroizing memory, scrubs env vars from child before spawn, and injects bearer auth upstream or <code>secret_env</code> into stdio MCP servers. No same-UID isolation without <code>--isolate</code>.</p>
             </article>
 
             <article class="mcard reveal" data-level="cooperative">
@@ -311,7 +311,7 @@
               </div>
               <h3>Git policy wrapper</h3>
               <p class="mcard__mech mono">managed_path_wrapper</p>
-              <p class="mcard__scope">Private <code>wrappers/git</code> symlink prepended to child <code>PATH</code>. Evaluates normalized commands and binds one-shot approvals to canonical executable, argv, and cwd.</p>
+              <p class="mcard__scope">Private <code>wrappers/git</code> symlink prepended to child <code>PATH</code>. Force-pushes, destructive ops, and shell aliases require approval by default; unrecognized global options fail closed (<code>git.unknown_global_option</code>). One-shot approvals bind canonical executable, argv, and cwd.</p>
             </article>
 
             <article class="mcard reveal" data-level="cooperative">
@@ -319,9 +319,9 @@
                 <span class="mcard__num mono">05</span>
                 <span class="level-badge level-badge--cooperative">Cooperative</span>
               </div>
-              <h3>MCP HTTP proxy</h3>
+              <h3>MCP proxy &amp; stdio</h3>
               <p class="mcard__mech mono">loopback_http_proxy</p>
-              <p class="mcard__scope">Streamable HTTP proxy at <code>LEGIRON_MCP_URL/&lt;server&gt;</code> with canonical JSON arg hashing, cancellable DNS helper, and HTTPS-only upstream validation.</p>
+              <p class="mcard__scope">Streamable HTTP proxy at <code>LEGIRON_MCP_URL/&lt;server&gt;</code> (bridged via <code>mcp.sock</code> under <code>--isolate</code>) plus supervisor-spawned <code>transport = "stdio"</code> servers, canonical JSON arg hashing, and policy v2 <code>arg_rules</code>.</p>
             </article>
 
             <article class="mcard reveal" data-level="observe">
@@ -331,7 +331,17 @@
               </div>
               <h3>Durable audit log</h3>
               <p class="mcard__mech mono">local_jsonl</p>
-              <p class="mcard__scope">Exclusively created <code>0600</code> file with one retained <code>O_APPEND</code> descriptor and per-event <code>sync_data</code>. Writer failure permanently poisons subsequent actions closed.</p>
+              <p class="mcard__scope">Exclusively created <code>0600</code> file with one retained <code>O_APPEND</code> descriptor, per-event <code>sync_data</code>, and redaction of loaded secrets &ge; 8 bytes. Writer failure poisons subsequent actions closed. Inspect read-only with <code>runs list / show / tail</code>.</p>
+            </article>
+
+            <article class="mcard mcard--wide reveal" data-level="enforced">
+              <div class="mcard__top">
+                <span class="mcard__num mono">07 &middot; OPT-IN (--isolate)</span>
+                <span class="level-badge level-badge--enforced">Enforced</span>
+              </div>
+              <h3>Linux namespace isolation</h3>
+              <p class="mcard__mech mono">bubblewrap_namespaces</p>
+              <p class="mcard__scope">Implemented opt-in boundary on Linux (on <code>master</code>, verified by <code>tests/isolate.rs</code>): unshared user, mount, PID, IPC, UTS, and network namespaces with <code>--die-with-parent</code>, explicit project-only mounts (no host <code>$HOME</code>, <code>~/.ssh</code>, or runs dir), read-only <code>/usr/bin/git</code> wrapper overlay, and Unix-socket MCP bridge. Fails closed if <code>bwrap</code> or user namespaces are unavailable &mdash; zero silent fallback.</p>
             </article>
           </div>
         </div>
@@ -413,7 +423,7 @@
                 <text x="54" y="156" class="node-kicker node-kicker--teal">PGID ROOT</text>
                 <text x="54" y="182" class="node-title">Agent Child</text>
                 <text x="54" y="204" class="node-sub">claude / codex / sh</text>
-                <text x="54" y="220" class="node-sub">scrubbed env + PATH</text>
+                <text x="54" y="220" class="node-sub">optional --isolate</text>
               </g>
 
               <g class="arch-node" data-node="git" tabindex="0" role="button" aria-label="Inspect Git Wrapper node">
@@ -426,8 +436,8 @@
               <g class="arch-node" data-node="mcp" tabindex="0" role="button" aria-label="Inspect MCP Proxy node">
                 <rect x="268" y="182" width="186" height="86" rx="12" fill="#181611" stroke="#f4bd61" stroke-width="1.5"/>
                 <text x="284" y="209" class="node-kicker node-kicker--amber">COOPERATIVE</text>
-                <text x="284" y="233" class="node-title">Loopback MCP Proxy</text>
-                <text x="284" y="254" class="node-sub">SHA-256 args + bearer inject</text>
+                <text x="284" y="233" class="node-title">MCP Proxy &amp; Stdio</text>
+                <text x="284" y="254" class="node-sub">arg_rules + secret inject</text>
               </g>
 
               <g class="arch-node" data-node="dns" tabindex="0" role="button" aria-label="Inspect Resolver Helper node">
@@ -441,36 +451,36 @@
                 <rect x="520" y="122" width="256" height="110" rx="12" fill="#141c19" stroke="#69d2c4" stroke-width="1.6"/>
                 <text x="538" y="150" class="node-kicker node-kicker--teal">FIFO &middot; FIRST-WINNER</text>
                 <text x="538" y="176" class="node-title">ApprovalCoordinator</text>
-                <text x="538" y="198" class="node-sub">/dev/tty (TCIFLUSH + job control)</text>
+                <text x="538" y="198" class="node-sub">/dev/tty &middot; --notify &middot; --bell</text>
                 <text x="538" y="216" class="node-sub">127.0.0.1 console (#token= Bearer)</text>
               </g>
 
               <g class="arch-node" data-node="cleanup" tabindex="0" role="button" aria-label="Inspect PGID Cleanup node">
                 <rect x="38" y="302" width="180" height="84" rx="12" fill="#141c19" stroke="#69d2c4" stroke-width="1.5"/>
-                <text x="54" y="328" class="node-kicker node-kicker--teal">ENFORCED (PGID)</text>
+                <text x="54" y="328" class="node-kicker node-kicker--teal">ENFORCED</text>
                 <text x="54" y="352" class="node-title">TERM &rarr; KILL Sweep</text>
-                <text x="54" y="373" class="node-sub">kill(-pgid) &middot; bounded</text>
+                <text x="54" y="373" class="node-sub">PGID or bwrap PID ns</text>
               </g>
 
               <g class="arch-node" data-node="audit" tabindex="0" role="button" aria-label="Inspect Audit Log node">
                 <rect x="516" y="302" width="260" height="84" rx="12" fill="#141718" stroke="#aab1b8" stroke-width="1.5"/>
                 <text x="534" y="328" class="node-kicker node-kicker--steel">OBSERVE &middot; 0600</text>
                 <text x="534" y="352" class="node-title">events.jsonl + metadata</text>
-                <text x="534" y="373" class="node-sub">retained O_APPEND &middot; sync_data</text>
+                <text x="534" y="373" class="node-sub">O_APPEND &middot; runs list/show/tail</text>
               </g>
             </svg>
           </div>
 
           <aside class="arch-inspector reveal" id="arch-inspector" aria-live="polite">
             <div class="inspector__head">
-              <span class="level-badge level-badge--enforced" id="insp-badge">Enforced (PGID)</span>
-              <code class="mono inspector__file" id="insp-file">src/supervisor.rs</code>
+              <span class="level-badge level-badge--enforced" id="insp-badge">Enforced</span>
+              <code class="mono inspector__file" id="insp-file">src/supervisor.rs &middot; src/isolate.rs</code>
             </div>
             <h3 id="insp-title">Agent Child (PGID Root)</h3>
-            <p id="insp-body">Launched in a fresh Unix process group using <code>setpgid</code> semantics with scrubbed secrets and a private <code>wrappers/</code> directory prepended to <code>PATH</code>. Signals <code>SIGINT</code> and <code>SIGTERM</code> forward cleanly to that exact group.</p>
+            <p id="insp-body">Launched in a fresh Unix process group using <code>setpgid</code> semantics with scrubbed secrets and a private <code>wrappers/</code> directory prepended to <code>PATH</code>. Opt-in <code>--isolate</code> wraps execution in Linux <code>bubblewrap</code> user, mount, PID, IPC, UTS, and network namespaces with <code>--die-with-parent</code>.</p>
             <div class="inspector__facts" id="insp-facts">
-              <div><span class="label">FAIL BEHAVIOR</span><span>Exit codes 130 / 143 preserved; unexpected launch error fails closed</span></div>
-              <div><span class="label">LIMITATION</span><span>Runs as the same UID; deliberate <code>setsid</code> escapes the original PGID</span></div>
+              <div><span class="label">FAIL BEHAVIOR</span><span>Exit codes 130 / 143 preserved; missing <code>bwrap</code> or user namespaces under <code>--isolate</code> fail closed.</span></div>
+              <div><span class="label">LIMITATION</span><span>In default mode, runs as the same UID and <code>setsid</code> escapes the original PGID.</span></div>
             </div>
           </aside>
         </div>
@@ -495,27 +505,27 @@
               <h3>Guaranteed today (within scope)</h3>
             </div>
             <ul>
-              <li><span>One-shot FIFO approvals bound to exact canonical executable, argv, cwd (Git) or sorted canonical JSON SHA-256 (MCP).</span></li>
-              <li><span><code>TCIFLUSH</code> before every terminal prompt so prewritten <code>a\n</code> cannot sneak past the gate.</span></li>
-              <li><span>Durable causal order: <code>approval.approved</code> &rarr; <code>sync_data</code> &rarr; <code>tool.allow</code> &rarr; <code>sync_data</code> &rarr; authorization returned.</span></li>
-              <li><span>Exclusive <code>0700</code> / <code>0600</code> no-follow run leaves, retained <code>O_APPEND</code> event fd, and non-recursive cleanup / <code>runs prune</code>.</span></li>
-              <li><span>Constant-time bearer checks, exact loopback <code>Origin</code>/<code>Host</code> validation, and <code>SO_PEERCRED</code> / <code>getpeereid</code> peer checks.</span></li>
-              <li><span>Scrubbed env vars kept in zeroizing memory and literal redaction for secrets &ge; 8 bytes in metadata, events, and prompts.</span></li>
+              <li><span>One-shot FIFO approvals bound to exact canonical executable, argv, cwd (Git) or sorted canonical JSON SHA-256 (MCP), with policy v2 <code>arg_rules</code>.</span></li>
+              <li><span><code>TCIFLUSH</code> before every terminal prompt, redacted control/bidi-escaped fields, and 64-byte decision line cap so prewritten <code>a\n</code> cannot sneak past the gate.</span></li>
+              <li><span>Stricter built-in Git defaults (force-push, destructive ops, shell aliases require approval) and denied unrecognized global options (<code>git.unknown_global_option</code>).</span></li>
+              <li><span>Durable causal order: <code>approval.approved</code> &rarr; <code>sync_data</code> &rarr; <code>tool.allow</code> &rarr; <code>sync_data</code> &rarr; authorization returned, inspectable via <code>runs list / show / tail</code>.</span></li>
+              <li><span>Opt-in Linux <code>--isolate</code> via <code>bubblewrap</code> namespaces (fail closed, no silent fallback), project-only mounts, <code>/usr/bin/git</code> overlay, and <code>mcp.sock</code> bridge.</span></li>
+              <li><span>Scrubbed env vars in zeroizing memory, upstream bearer or stdio <code>secret_env</code> injection, and literal redaction for secrets &ge; 8 bytes in metadata, events, prompts, and notifications.</span></li>
             </ul>
           </div>
 
           <div class="truth-card truth-card--no reveal">
             <div class="truth-card__head">
               <span class="truth-icon" aria-hidden="true">&times;</span>
-              <h3>Explicitly out of scope (v0.1.0)</h3>
+              <h3>Still out of scope</h3>
             </div>
             <ul>
-              <li><span>Absolute paths (<code>/usr/bin/git</code>), modified child <code>PATH</code>, Git aliases, or alternate binaries bypassing the wrapper.</span></li>
-              <li><span>MCP clients connecting straight to the internet instead of routing through <code>LEGIRON_MCP_URL</code>.</span></li>
-              <li><span>Descendants escaping cleanup via <code>setsid</code> or changing process groups (proven by an actual regression test).</span></li>
-              <li><span>Tamper-proof or always-discoverable audit files against same-UID unlink, rename, or direct inode mutation.</span></li>
+              <li><span>In default mode (without <code>--isolate</code>): absolute paths (<code>/usr/bin/git</code>), modified child <code>PATH</code>, or alternate binaries bypassing the wrapper.</span></li>
+              <li><span>In default mode: MCP clients bypassing <code>LEGIRON_MCP_URL</code> directly, or descendants escaping cleanup via <code>setsid</code>.</span></li>
+              <li><span>Generalized CLI wrappers beyond Git (<code>gh</code>, <code>kubectl</code>, <code>terraform</code>) and OS keychain / 1Password / <code>pass</code> secret sources.</span></li>
+              <li><span>Landlock/seccomp defense in depth and tamper-evident hash-chained audit logs (same-UID unlink, rename, or inode mutation still possible).</span></li>
               <li><span>Short (&lt; 8 byte), encoded, transformed, or unknown secrets &mdash; or child stdout/stderr and upstream responses.</span></li>
-              <li><span>Rollback of upstream bytes already delivered before Kill, or protection from root / kernel compromise.</span></li>
+              <li><span>macOS/WSL support (after Linux v1.0), rollback of upstream bytes delivered before Kill, or protection from root / kernel compromise.</span></li>
             </ul>
           </div>
         </div>
@@ -530,26 +540,27 @@
             <p class="eyebrow">05 &mdash; Quickstart &amp; policy</p>
             <h2>Compile once. Supervise anything.</h2>
           </div>
-          <p class="section-sub">Requires Linux (macOS/WSL deferred until after v1.0) and Rust <code>1.100.0</code>. Zero runtime dependencies, zero Node, zero daemon.</p>
+          <p class="section-sub">Requires Linux (macOS/WSL deferred until after v1.0) and Rust <code>1.100.0</code> from source, or prebuilt Linux <code>x86_64</code>/<code>aarch64</code> release tarballs. No daemon, no Node (optional <code>bwrap</code> only for <code>--isolate</code>).</p>
         </div>
 
         <div class="qs-grid">
           <!-- Left: Tabbed CLI commands -->
           <div class="qs-card reveal">
             <div class="tabs" role="tablist" aria-label="Quickstart commands">
-              <button class="tab is-active" type="button" role="tab" aria-selected="true" data-tab="install">Build</button>
-              <button class="tab" type="button" role="tab" aria-selected="false" data-tab="run">Default Run</button>
-              <button class="tab" type="button" role="tab" aria-selected="false" data-tab="policy">With Policy</button>
-              <button class="tab" type="button" role="tab" aria-selected="false" data-tab="prune">Prune Runs</button>
+              <button class="tab is-active" type="button" role="tab" aria-selected="true" data-tab="install">Install</button>
+              <button class="tab" type="button" role="tab" aria-selected="false" data-tab="setup">Setup</button>
+              <button class="tab" type="button" role="tab" aria-selected="false" data-tab="run">Run</button>
+              <button class="tab" type="button" role="tab" aria-selected="false" data-tab="review">Review</button>
             </div>
 
             <div class="code-box mono" id="qs-code-box">
               <div class="code-box__bar">
-                <span class="dim" id="qs-label">build release binary</span>
+                <span class="dim" id="qs-label">build from source or verify prebuilt release tarball</span>
                 <button class="copy-mini" type="button" id="qs-copy">Copy</button>
               </div>
               <pre><code id="qs-code">cargo build --locked --release
-# Output: ./target/release/legiron</code></pre>
+# Output: ./target/release/legiron
+# Release tarballs include SHA256SUMS + gh attestation verify</code></pre>
             </div>
 
             <div class="qs-verify mono">
@@ -567,8 +578,8 @@
                 <code>http://127.0.0.1:&lt;port&gt;/#token=&lt;console-token&gt;</code>
               </div>
               <div class="qs-note">
-                <span class="label mono">MCP ENV</span>
-                <code>LEGIRON_MCP_URL</code> &middot; <code>LEGIRON_MCP_TOKEN</code>
+                <span class="label mono">RECIPES</span>
+                <code>docs/recipes/ (Claude Code, Codex, aider, shell)</code>
               </div>
             </div>
           </div>
@@ -587,12 +598,12 @@
                 <button type="button" class="prec-pill prec-pill--default" data-rule="default">default</button>
               </div>
             </div>
-            <pre class="toml-view mono" id="toml-view"><code><span class="t-comment"># legiron.toml &mdash; version 1</span>
-<span class="t-key">version</span> = <span class="t-num">1</span>
+            <pre class="toml-view mono" id="toml-view"><code><span class="t-comment"># legiron.toml &mdash; version 2 (v1 compatible)</span>
+<span class="t-key">version</span> = <span class="t-num">2</span>
 
 <span class="t-sec">[cli.git]</span>
 <span class="t-line" data-rule-line="allow"><span class="t-key">allow</span> = [<span class="t-str">"status"</span>, <span class="t-str">"diff"</span>, <span class="t-str">"log"</span>, <span class="t-str">"show"</span>, <span class="t-str">"branch"</span>]</span>
-<span class="t-line" data-rule-line="approval"><span class="t-key">require_approval</span> = [<span class="t-str">"push"</span>]</span>
+<span class="t-line" data-rule-line="approval"><span class="t-key">require_approval</span> = [<span class="t-str">"push"</span>, <span class="t-str">"push.force"</span>]</span>
 <span class="t-line" data-rule-line="default"><span class="t-key">default_decision</span> = <span class="t-str">"allow_and_log"</span></span>
 
 <span class="t-sec">[secrets.github_pat]</span>
@@ -611,7 +622,12 @@
 <span class="t-sec">[mcp.servers.github.rules]</span>
 <span class="t-line" data-rule-line="allow"><span class="t-key">allow</span> = [<span class="t-str">"get_issue"</span>, <span class="t-str">"list_pull_requests"</span>]</span>
 <span class="t-line" data-rule-line="approval"><span class="t-key">require_approval</span> = [<span class="t-str">"merge_pull_request"</span>]</span>
-<span class="t-line is-hl" data-rule-line="deny"><span class="t-key">deny</span> = [<span class="t-str">"delete_repository"</span>]</span></code></pre>
+<span class="t-line is-hl" data-rule-line="deny"><span class="t-key">deny</span> = [<span class="t-str">"delete_repository"</span>]</span>
+
+<span class="t-sec">[[mcp.servers.github.arg_rules]]</span>
+<span class="t-key">tool</span> = <span class="t-str">"push_files"</span>
+<span class="t-line is-hl" data-rule-line="deny"><span class="t-key">decision</span> = <span class="t-str">"deny"</span></span>
+<span class="t-key">when</span> = { <span class="t-key">path</span> = <span class="t-str">"/branch"</span>, <span class="t-key">eq</span> = <span class="t-str">"main"</span> }</code></pre>
           </div>
         </div>
       </div>
@@ -643,31 +659,40 @@
               <p>Unified <code>legiron</code> CLI/crate/XDG naming, dual <code>MIT OR Apache-2.0</code> + DCO, <code>runs prune</code>, phased supervisor lifecycle, operator console, cooperative Git/MCP mediation, Linux CI matrix, and <code>cargo-deny</code>.</p>
             </article>
 
-            <article class="rm-item rm-item--offset reveal">
+            <article class="rm-item rm-item--offset is-shipped reveal">
               <div class="rm-item__meta mono">
                 <span>PHASE 1</span>
-                <span class="status-pill status-pill--next">NEXT UP</span>
+                <span class="status-pill status-pill--shipped">SHIPPED ON MASTER</span>
               </div>
-              <h3>Daily usability</h3>
-              <p><code>runs list / show / tail</code>, policy scaffolding (<code>init</code>, <code>policy check</code>, <code>policy explain</code>), redacted desktop approval notifications, agent integration recipes, and signed prebuilt binaries.</p>
+              <h3>Daily usability &amp; guided setup</h3>
+              <p><code>legiron setup</code>, policy tooling (<code>init</code>, <code>policy check</code>, <code>policy explain</code>), read-only <code>runs list / show / tail</code> with post-run review, opt-in <code>--notify</code> / <code>--bell</code>, agent recipes (<code>docs/recipes/</code>), redesigned operator console UI, and Linux <code>release.yml</code> builds with <code>SHA256SUMS</code> and GitHub attestations.</p>
             </article>
 
-            <article class="rm-item reveal">
+            <article class="rm-item is-shipped reveal">
               <div class="rm-item__meta mono">
                 <span>PHASE 2</span>
-                <span class="status-pill">PLANNED</span>
+                <span class="status-pill status-pill--shipped">SHIPPED ON MASTER</span>
               </div>
-              <h3>Protocol &amp; secret coverage</h3>
-              <p>Supervisor-spawned <strong>stdio MCP servers</strong>, generalized policy-driven CLI wrappers (<code>gh</code>, <code>kubectl</code>, <code>terraform</code>), stricter Git defaults, argument-level MCP rules, and keychain / 1Password / <code>pass</code> secrets.</p>
+              <h3>MCP depth, stricter Git &amp; opt-in <code>--isolate</code></h3>
+              <p>Supervisor-spawned <strong>stdio MCP servers</strong> (<code>secret_env</code> injection), policy v2 argument-level <code>arg_rules</code>, stricter built-in Git defaults (force-push, destructive ops, shell aliases) plus denied unrecognized global options, and opt-in Linux <code>--isolate</code> using <code>bubblewrap</code> namespaces with <code>/usr/bin/git</code> overlay, <code>mcp.sock</code> bridge, and live regression tests.</p>
             </article>
 
             <article class="rm-item rm-item--offset reveal">
               <div class="rm-item__meta mono">
                 <span>PHASE 3</span>
-                <span class="status-pill status-pill--hard">HARDENED MODE</span>
+                <span class="status-pill status-pill--next">OPEN &middot; NEXT UP</span>
               </div>
-              <h3>Real OS isolation on Linux</h3>
-              <p>Opt-in <code>--isolate</code> using <code>bubblewrap</code> namespaces (fail closed, zero silent fallback), Landlock + seccomp defense in depth, and hash-chained tamper-evident audit logs.</p>
+              <h3>Hardened depth &amp; Linux v1.0 readiness</h3>
+              <p>Remaining tracked work in #28: generalized CLI wrappers (<code>gh</code>, <code>kubectl</code>, <code>terraform</code>, #20), additional secret sources (keychain, 1Password, <code>pass</code>, #23), Landlock + seccomp defense in depth (#25), hash-chained tamper-evident audit logs (#26), Homebrew/crates.io distribution (#18), public release checklist (#13), and Linux v1.0 exit criteria (#29).</p>
+            </article>
+
+            <article class="rm-item reveal">
+              <div class="rm-item__meta mono">
+                <span>POST-V1.0</span>
+                <span class="status-pill">DEFERRED &middot; #27</span>
+              </div>
+              <h3>macOS &amp; Windows (WSL) validation</h3>
+              <p>Revisit cross-platform support and platform-specific isolation backends only after Linux v1.0 exit criteria are met.</p>
             </article>
           </div>
         </div>
@@ -703,8 +728,10 @@
       <div class="footer__links mono">
         <a href="https://github.com/frostmute/legirons/blob/master/docs/GUARANTEES.md" target="_blank" rel="noreferrer">Guarantees</a>
         <a href="https://github.com/frostmute/legirons/blob/master/docs/THREAT_MODEL.md" target="_blank" rel="noreferrer">Threat Model</a>
+        <a href="https://github.com/frostmute/legirons/blob/master/docs/ISOLATE_DESIGN.md" target="_blank" rel="noreferrer">Isolate</a>
         <a href="https://github.com/frostmute/legirons/blob/master/docs/MCP.md" target="_blank" rel="noreferrer">MCP</a>
         <a href="https://github.com/frostmute/legirons/blob/master/docs/CONSOLE.md" target="_blank" rel="noreferrer">Console</a>
+        <a href="https://github.com/frostmute/legirons/blob/master/docs/recipes/README.md" target="_blank" rel="noreferrer">Recipes</a>
         <a href="https://github.com/frostmute/legirons" target="_blank" rel="noreferrer">GitHub</a>
       </div>
     </div>
