@@ -8,7 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- Policy tooling: `legiron init [--profile generic|claude-code|codex]`, `legiron policy check <file> [--check-secrets] [--json]`, and `legiron policy explain <file> <git ... | mcp <server> <tool> [args-json]> [--json]` (#15).
+- Guided agent setup (`legiron setup [--profile generic|claude-code|codex] [--output <path>] [--edit] [--isolate]`), console enforcement explanations, and post-run review summary in `legiron runs show` (#62).
+- Generalized policy-driven CLI interception (`[cli.<tool>]`, built-in profiles for `gh`, `npm`, `cargo`, `kubectl`, and `terraform` alongside `git`, multicall symlinks, `LEGIRON_WRAPPED_TOOLS`, `enforcement.cli_tools` manifest entries, `policy explain` support for CLI tools, and `--isolate` overlays for dedicated non-symlink binaries) (#20).
+- Additional secret sources: `source = "command"` (argv-only, no shell, configurable `timeout_secs`, 16 KiB cap, single trailing newline/CRLF strip, fail-closed error/timeout handling) and `source = "keychain"` (`secret-tool` on Linux, `security` on macOS) with existing validation, zeroization, and redaction (#23).
+- Policy tooling: `legiron init [--profile generic|claude-code|codex]`, `legiron policy check <file> [--check-secrets] [--json]`, and `legiron policy explain <file> <<tool> ... | mcp <server> <tool> [args-json]> [--json]` (#15).
 - Integration recipes under `docs/recipes/` for Claude Code, OpenAI Codex CLI, aider/terminal agents, and generic shells (#17).
 - Opt-in desktop approval notifications (`--notify` via `notify-send`/`osascript`) and terminal bell (`--bell`) with secret redaction, URL fragment stripping, and non-fatal failure logging (#16).
 - Release packaging workflow `.github/workflows/release.yml` for Linux `x86_64`/`aarch64` (`gnu`/`musl`) with SHA-256 checksums and GitHub build-provenance attestations (#18).
@@ -16,13 +19,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Argument-level MCP policy rules (`arg_rules` with JSON pointer `eq`, `in`, `glob`, `lt`, `gt`, policy `version = 2` compatible with `version = 1`), failing closed on type mismatches (#22).
 - Opt-in `--isolate` Linux bubblewrap design (`docs/ISOLATE_DESIGN.md`), fail-closed launcher (`src/isolate.rs`), `/usr/bin/git` read-only overlay, Unix-socket-to-loopback MCP bridge, and live namespace regression tests (`tests/isolate.rs`) (#24).
 - Read-only `legiron runs list`, `legiron runs show <run-id>`, and `legiron runs tail <run-id>` commands for inspecting stored runs (#45).
-- Showcase website under `site/` with GitHub Pages deployment workflow `.github/workflows/pages.yml` (#41).
+- Showcase website under `site/` with workflow demo video, GitHub Pages deployment workflow `.github/workflows/pages.yml`, and DCO attestation doc (#41, #63).
 
 ### Changed
 - Stricter built-in Git defaults: force-pushes (`push.force`), destructive local ops (`reset.hard`, `clean.force`, `branch.delete_force`, `stash.drop`, `stash.clear`, `reflog.expire`, `gc.prune_now`, `filter-branch`, `filter-repo`, `checkout.discard`, `restore.discard`), and inline `-c alias.*` expansions / shell aliases (`alias.shell`) now require approval by default (#21).
 - Redesigned the embedded operator console UI to match the showcase Live Gate interface (#44).
 - Managed Git classifier now recognizes `--no-advice`, `--no-lazy-fetch`, and `--attr-source` before a subcommand (#53).
-- Upgraded dependencies: `serde` `1.0.230`, `toml` `1.2.3+spec-1.1.0`, `rustls` `0.23.49`, `uuid` `1.29.3`, `actions/configure-pages` `6`, `actions/upload-pages-artifact` `5`, `actions/deploy-pages` `5` (#46–#52).
+- Upgraded dependencies: `serde` `1.0.230`, `toml` `1.2.3+spec-1.1.0`, `rustls` `0.23.49`, `uuid` `1.30.0`, `actions/configure-pages` `6`, `actions/upload-pages-artifact` `5`, `actions/deploy-pages` `5`, `actions/upload-artifact` `7`, `actions/download-artifact` `8`, `actions/attest-build-provenance` `4` (#46–#52, #57–#60).
 
 ### Security
 - Terminal approval prompts redact secrets before escaping control and bidirectional formatting characters in request fields, and discard decision lines longer than 64 bytes (#53).

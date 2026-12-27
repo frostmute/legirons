@@ -10,7 +10,7 @@ Open that exact URL locally. The server binds only numeric IPv4 loopback and liv
 
 ## Capabilities
 
-The console displays the live command, PID, elapsed time, cwd, status, exact enforcement manifest, at most 100 of the server's 200 in-memory activity rows, and the single active approval. It can approve once, deny, or Kill Run through the same `ApprovalCoordinator`, exact-action binding, durable audit ordering, authorization gate, and process-group cleanup used by the terminal.
+The console displays the live command, PID, elapsed time, cwd, status, exact enforcement manifest, at most 100 of the server's 200 in-memory activity rows, and the single active approval. It can approve once, deny, or Kill Run through the same `ApprovalCoordinator`, exact-action binding, durable audit ordering, authorization gate, and process-group cleanup used by the terminal. Opt-in `--notify` (desktop notification via `notify-send`/`osascript` with URL fragments stripped and secrets redacted) and `--bell` alert when an approval becomes active without altering the approval boundary.
 
 Terminal and web resolvers race on one state transition: first valid resolution wins; a later or non-active resolution receives HTTP 409 and cannot create a second decision. A web Kill of an active approval records `approval.killed` with `source: "web"`; other invalidations remain `approval.cancelled`. A global Kill without an active approval records only `run.kill_requested`.
 

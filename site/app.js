@@ -220,6 +220,16 @@
       exec: '/usr/bin/git',
       afterApprove: 'To github.com:acme/api.git\n   4c1a90e..e82b44d  main -> main',
     },
+    'gh-merge': {
+      kind: 'approval',
+      id: 'approval_01J9F9',
+      argv: 'gh pr merge 42',
+      cwd: '/home/dev/acme-api',
+      rule: 'gh.pr.merge',
+      reason: 'matched [cli.gh].require_approval',
+      exec: '/usr/bin/gh',
+      afterApprove: '✓ Merged pull request #42 (main)',
+    },
     'mcp-merge': {
       kind: 'approval',
       id: 'approval_01J9G2',
@@ -326,7 +336,7 @@
     connLabelEl.textContent = 'LIVE';
 
     appendLine('legiron: operator console: http://127.0.0.1:41932/#token=8f3c…a10e', 'tline--teal');
-    appendLine('legiron: pgid=48291 manifest=enforced(pgid,env),cooperative(git,mcp)', 'tline--dim');
+    appendLine('legiron: pgid=48291 manifest=enforced(pgid,env),cooperative(git,gh,mcp)', 'tline--dim');
     pushEvent('run.started', 'pgid=48291 · sync_data');
     runScenario(initialAction);
   };
@@ -485,7 +495,7 @@
       badgeClass: 'level-badge--enforced',
       file: 'src/supervisor.rs · src/isolate.rs',
       title: 'Agent Child (PGID Root)',
-      body: 'Launched in a fresh Unix process group using <code>setpgid</code> semantics with scrubbed secrets and a private <code>wrappers/</code> directory prepended to <code>PATH</code>. Opt-in <code>--isolate</code> wraps execution in Linux <code>bubblewrap</code> user, mount, PID, IPC, UTS, and network namespaces with <code>--die-with-parent</code>.',
+      body: 'Launched in a fresh Unix process group using <code>setpgid</code> semantics with scrubbed secrets, <code>LEGIRON_WRAPPED_TOOLS</code>, and a private <code>wrappers/</code> directory prepended to <code>PATH</code>. Opt-in <code>--isolate</code> wraps execution in Linux <code>bubblewrap</code> user, mount, PID, IPC, UTS, and network namespaces with <code>--die-with-parent</code>.',
       fail: 'Exit codes 130 / 143 preserved; missing <code>bwrap</code> or user namespaces under <code>--isolate</code> fail closed.',
       limit: 'In default mode, runs as the same UID and <code>setsid</code> escapes the original PGID.',
     },
@@ -493,10 +503,10 @@
       badge: 'Cooperative',
       badgeClass: 'level-badge--cooperative',
       file: 'src/wrappers.rs · src/policy.rs · src/ipc.rs',
-      title: 'Managed wrappers/git',
-      body: 'A symlink to canonical <code>legiron</code> placed first in child <code>PATH</code> (and overlaid onto <code>/usr/bin/git</code> under <code>--isolate</code>). Force-pushes, destructive local ops, and shell aliases require approval by default; unrecognized global options are denied as <code>git.unknown_global_option</code>.',
-      fail: 'Disconnect, malformed frame, non-UTF-8 argv, or audit failure prevents real Git exec.',
-      limit: 'Without <code>--isolate</code>, absolute <code>/usr/bin/git</code> or altered <code>PATH</code> bypasses interception.',
+      title: 'Managed wrappers/<tool>',
+      body: 'Multicall symlinks to canonical <code>legiron</code> placed first in child <code>PATH</code> for <code>git</code>, built-in <code>gh</code>/<code>npm</code>/<code>cargo</code>/<code>kubectl</code>/<code>terraform</code> profiles, and custom <code>[cli.&lt;tool&gt;]</code> rules (with dedicated non-symlink binary overlays under <code>--isolate</code>). Force-pushes, destructive ops, and shell aliases require approval by default; unrecognized Git global options fail closed.',
+      fail: 'Disconnect, malformed frame, non-UTF-8 argv, or audit failure prevents real binary exec.',
+      limit: 'Without <code>--isolate</code>, absolute paths or altered <code>PATH</code> bypass interception.',
     },
     mcp: {
       badge: 'Cooperative',
@@ -587,7 +597,7 @@
     },
     setup: {
       label: 'guided setup, policy validation, and rule explanation',
-      code: 'legiron setup\nlegiron init --profile claude-code\nlegiron policy check ./legiron.toml --check-secrets\nlegiron policy explain ./legiron.toml git push origin main',
+      code: 'legiron setup\nlegiron init --profile claude-code\nlegiron policy check ./legiron.toml --check-secrets\nlegiron policy explain ./legiron.toml gh -R org/repo pr merge 42',
     },
     run: {
       label: 'supervised run with policy, notifications, or opt-in --isolate',

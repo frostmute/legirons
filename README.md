@@ -2,25 +2,25 @@
 
 <p align="center"><a href="https://frostmute.github.io/legirons/">Project site</a> · <a href="https://github.com/frostmute/legirons/releases">Releases</a> · <a href="https://github.com/frostmute/legirons/blob/master/docs/GUARANTEES.md">Guarantees</a></p>
 
-LegIrons is an unprivileged Unix supervisor for local AI coding agents and commands. It enforces the lifecycle of a root child and members remaining in its original process group, writes durable local JSONL audit logs, and **cooperatively intercepts** Git commands resolved through a managed child `PATH` and MCP traffic routed through its optional loopback proxy.
+LegIrons is an unprivileged Unix supervisor for local AI coding agents and commands. It enforces the lifecycle of a root child and members remaining in its original process group, writes durable local JSONL audit logs, and **cooperatively intercepts** CLI tools (`git`, `gh`, `npm`, `cargo`, `kubectl`, `terraform`, plus custom `[cli.<tool>]` rules) resolved through a managed child `PATH` and MCP traffic routed through its optional loopback proxy (Streamable HTTP and supervisor-managed `stdio` servers).
 
 ## Full workflow demo
 
 Watch the [complete terminal walkthrough](https://frostmute.github.io/legirons/#demo), from policy setup and validation through an approval and post-run audit review. [Download the MP4](https://frostmute.github.io/legirons/assets/legirons-workflow-demo.mp4).
 
 > **What LegIrons is / is not**
-> - **Is:** a local process-group supervisor, durable audit recorder, one-shot human approval gate (terminal + localhost web console), cooperative Git/MCP policy mediator, and optional Linux `bubblewrap` namespace isolation.
+> - **Is:** a local process-group supervisor, durable audit recorder, one-shot human approval gate (terminal + localhost web console), cooperative CLI/MCP policy mediator, and optional Linux `bubblewrap` namespace isolation.
 > - **Is not:** a universal same-UID sandbox in the default mode, tamper-proof audit storage, or protection from root/kernel compromise. Cooperative wrappers and proxies can be bypassed unless isolation closes those paths. See [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) and [docs/GUARANTEES.md](docs/GUARANTEES.md).
 
 ## Capabilities
 
 - **Run supervision:** starts and waits for a root child, forwards SIGINT/SIGTERM, and cleans up processes remaining in its original process group.
-- **Policy and approvals:** built-in Git rules plus editable TOML policy for Git and MCP; exact-action, one-shot approvals in the terminal or local web console.
-- **MCP:** policy mediation for Streamable HTTP proxy traffic and supervisor-managed stdio MCP servers; secret scrubbing/injection and bounded event logging.
-- **Run history:** durable JSONL audit events with `runs list`, `runs show`, `runs tail`, and safe `runs prune`.
-- **Optional Linux isolation:** `--isolate` uses `bubblewrap` user, mount, PID, IPC, UTS, and network namespaces and fails closed when unavailable. It exposes the current project directory and blocks direct network access; see [docs/ISOLATE_DESIGN.md](docs/ISOLATE_DESIGN.md).
+- **CLI policy and approvals:** built-in conservative profiles for `git`, `gh`, `npm`, `cargo`, `kubectl`, and `terraform` plus editable TOML `[cli.<tool>]` rules; exact-action, one-shot approvals in the terminal or local web console, with opt-in desktop notifications (`--notify`) and terminal bell (`--bell`).
+- **MCP and secrets:** policy mediation (including policy `version = 2` JSON-pointer `arg_rules`) for Streamable HTTP proxy traffic and supervisor-managed `stdio` MCP servers; secrets loaded from `env`, `file`, `command`, or `keychain` with child scrubbing, zeroization, and literal redaction.
+- **Policy tooling and run history:** `legiron setup`, `init`, `policy check [--check-secrets]`, and `policy explain` for CLI tools or MCP calls; durable JSONL audit events with `runs list`, `runs show` (with post-run review), `runs tail`, and safe `runs prune`.
+- **Optional Linux isolation:** `--isolate` uses `bubblewrap` user, mount, PID, IPC, UTS, and network namespaces and fails closed when unavailable. It exposes only the current project directory, blocks direct network access, overlays `/usr/bin/git` and dedicated non-symlink `/usr/bin/<tool>` binaries, and bridges MCP over a Unix socket; see [docs/ISOLATE_DESIGN.md](docs/ISOLATE_DESIGN.md).
 
-Isolation is opt-in because its private network namespace changes workflows that need outbound network access. Default Git/MCP mediation is cooperative, not a kernel-enforced boundary.
+Isolation is opt-in because its private network namespace changes workflows that need outbound network access. Default CLI/MCP mediation is cooperative, not a kernel-enforced boundary.
 
 ## Install
 
@@ -52,6 +52,7 @@ For an agent-specific policy, start with the guided setup:
 ```bash
 legiron setup
 legiron policy check ./legiron.toml
+legiron policy explain ./legiron.toml gh pr merge 42
 legiron run --policy ./legiron.toml claude
 ```
 
@@ -64,8 +65,9 @@ Run any command under supervision with built-in Git policy:
 ```
 
 - Safe read-only Git commands (`status`, `diff`, `log`, `show`, `branch`, `rev-parse`) are allowed.
-- Local and unknown Git commands are allowed and logged; unrecognized Git global options (leading `-` before the subcommand) are denied through the managed wrapper.
-- `git push` pauses for one human decision on `/dev/tty` or the per-run operator console (`[a]` approve once, `[d]` deny, `[k]` kill run):
+- Stricter built-in defaults require approval for `push`, force-pushes, destructive local ops (`reset --hard`, `clean -f`, `branch -D`, `stash drop|clear`, `reflog expire`, `gc --prune=now`, `filter-branch`, `filter-repo`, `checkout|restore -- .`), and inline/shell aliases; unrecognized Git global options are denied (`git.unknown_global_option`).
+- Built-in profiles for `gh`, `npm`, `cargo`, `kubectl`, and `terraform` similarly allow read-only commands and require approval for state-changing operations (such as `gh pr merge`, `npm publish`, `cargo publish`, `kubectl delete|apply`, and `terraform apply|destroy`).
+- Sensitive commands pause for one human decision on `/dev/tty` or the per-run operator console (`[a]` approve once, `[d]` deny, `[k]` kill run):
 
 ```text
 LEGIRON APPROVAL
@@ -83,14 +85,19 @@ legiron: operator console: http://127.0.0.1:<ephemeral-port>/#token=<console-tok
 
 ## Policy example
 
-Pass a version-1 TOML policy explicitly to enable custom Git rules, MCP proxying, and secret scrubbing/injection:
+Pass a version-1 or version-2 TOML policy explicitly to enable custom CLI tool rules, MCP proxying (`http` or `stdio`), argument-level `arg_rules`, and secret loading/scrubbing/injection (`env`, `file`, `command`, or `keychain`):
 
 ```toml
-version = 1
+version = 2
 
 [cli.git]
 allow = ["status", "diff", "log", "show", "branch", "rev-parse"]
-require_approval = ["push"]
+require_approval = ["push", "push.force"]
+default_decision = "allow_and_log"
+
+[cli.gh]
+allow = ["pr list", "pr view"]
+require_approval = ["pr merge"]
 default_decision = "allow_and_log"
 
 [secrets.github_pat]
@@ -109,13 +116,18 @@ secret = "github_pat"
 [mcp.servers.github.rules]
 allow = ["get_issue"]
 deny = ["delete_repository"]
+
+[[mcp.servers.github.arg_rules]]
+tool = "push_files"
+decision = "deny"
+when = { path = "/branch", eq = "main" }
 ```
 
 ```bash
 ./target/release/legiron run --policy ./legirons.example.toml <command> [args...]
 ```
 
-With a policy file, the child receives `LEGIRON_MCP_URL` and `LEGIRON_MCP_TOKEN`. See [legirons.example.toml](legirons.example.toml) for a fuller example.
+With a policy file, the child receives `LEGIRON_MCP_URL` and `LEGIRON_MCP_TOKEN`. See [legirons.example.toml](legirons.example.toml) for a fuller example including `command`/`keychain` secret helpers and `stdio` MCP servers.
 
 ## Inspecting and pruning runs
 

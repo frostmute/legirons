@@ -16,7 +16,7 @@ Differences from the `generic` profile:
 
 ## 2. Point MCP configuration at the proxy
 
-Configure your Streamable HTTP MCP server entry to use the supervisor-exported base URL and token:
+Configure your Streamable HTTP MCP server entry to use the supervisor-exported base URL and token (or configure a supervisor-spawned `transport = "stdio"` server directly in `legiron.toml` with `secret_env`):
 
 - URL: `${LEGIRON_MCP_URL}/github`
 - Header: `Authorization: Bearer ${LEGIRON_MCP_TOKEN}`
@@ -37,5 +37,5 @@ legiron policy explain ./legiron.toml mcp github delete_repository
 
 ## Caveats
 
-- If Codex executes Git via an absolute path (`/usr/bin/git`), it bypasses `wrappers/git`. Audit `legiron runs show latest` to verify `tool.request` records appeared for expected Git actions.
-- Only Streamable HTTP MCP upstreams are proxied in this version.
+- In default mode (without `--isolate`), if Codex executes Git or another wrapped CLI via an absolute path (`/usr/bin/git`), it bypasses `wrappers/<tool>`. Audit `legiron runs show latest` to verify `tool.request` records appeared for expected actions.
+- Both Streamable HTTP and supervisor-spawned `stdio` MCP servers are supported; use policy `version = 2` for argument-level `arg_rules`.

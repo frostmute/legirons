@@ -22,4 +22,4 @@ Start a supervised shell inside the IDE terminal:
 legiron run --policy ./legiron.toml "$SHELL"
 ```
 
-Commands you or a terminal agent run inside that subshell inherit the managed `PATH`, `LEGIRON_CONTROL_SOCKET`, `LEGIRON_RUN_TOKEN`, `LEGIRON_MCP_URL`, and `LEGIRON_MCP_TOKEN`. The IDE's own GUI Git buttons and background extensions run outside that subshell and are **not** supervised.
+Commands you or a terminal agent run inside that subshell inherit the managed `PATH` (wrapping `git`, `gh`, `npm`, `cargo`, `kubectl`, `terraform`, and any custom `[cli.<tool>]` tools), `LEGIRON_CONTROL_SOCKET`, `LEGIRON_RUN_TOKEN`, `LEGIRON_WRAPPED_TOOLS`, `LEGIRON_MCP_URL`, and `LEGIRON_MCP_TOKEN`. The IDE's own GUI Git buttons and background extensions run outside that subshell and are **not** supervised.

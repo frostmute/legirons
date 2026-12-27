@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
-  <meta name="description" content="LegIrons — unprivileged Unix supervisor for cooperative Git and HTTP/stdio MCP policy mediation, one-shot human approvals, durable local audit logs, process-group cleanup, and opt-in Linux bubblewrap isolation. Scope, not marketing.">
+  <meta name="description" content="LegIrons — unprivileged Unix supervisor for cooperative CLI (git, gh, npm, cargo, kubectl, terraform) and HTTP/stdio MCP policy mediation, one-shot human approvals, command/keychain secret loading, durable local audit logs, process-group cleanup, and opt-in Linux bubblewrap isolation. Scope, not marketing.">
   <title>LegIrons — Put local agents in irons.</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230b0e0d'/%3E%3Ccircle cx='12' cy='16' r='6.5' fill='none' stroke='%2369d2c4' stroke-width='2.6'/%3E%3Ccircle cx='20' cy='16' r='6.5' fill='none' stroke='%23f2f4ee' stroke-width='2.6'/%3E%3C/svg%3E">
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -88,7 +88,7 @@
         </h1>
 
         <p class="hero__lede hero-in hero-in--2">
-          An unprivileged Unix supervisor for AI coding agents. It mediates Git and MCP traffic, pauses sensitive actions for one-shot approval, records durable <code>events.jsonl</code> logs, and offers opt-in Linux namespace isolation — <strong>with each boundary stated plainly.</strong>
+          An unprivileged Unix supervisor for AI coding agents. It mediates CLI tools and MCP traffic, pauses sensitive actions for one-shot approval, loads secrets from env, file, command, or keychain helpers, records durable <code>events.jsonl</code> logs, and offers opt-in Linux namespace isolation — <strong>with each boundary stated plainly.</strong>
         </p>
 
         <div class="hero__actions hero-in hero-in--3">
@@ -111,7 +111,7 @@
           <div class="signal-chip">
             <span class="level-dot level-dot--cooperative"></span>
             <span class="mono">COOPERATIVE</span>
-            <span class="signal-chip__desc">Git wrapper &amp; HTTP/stdio MCP</span>
+            <span class="signal-chip__desc">CLI wrappers &amp; HTTP/stdio MCP</span>
           </div>
           <div class="signal-chip">
             <span class="level-dot level-dot--observe"></span>
@@ -173,6 +173,10 @@
           <button class="trigger-btn is-active" type="button" data-action="git-push">
             <span class="badge badge--approval">APPROVE</span>
             <code>git push origin main</code>
+          </button>
+          <button class="trigger-btn" type="button" data-action="gh-merge">
+            <span class="badge badge--approval">APPROVE</span>
+            <code>gh pr merge 42</code>
           </button>
           <button class="trigger-btn" type="button" data-action="mcp-merge">
             <span class="badge badge--approval">APPROVE</span>
@@ -301,7 +305,7 @@
               </div>
               <h3>Credential broker</h3>
               <p class="mcard__mech mono">supervisor_env_scrub_inject</p>
-              <p class="mcard__scope">Loads configured secrets into zeroizing memory, scrubs env vars from child before spawn, and injects bearer auth upstream or <code>secret_env</code> into stdio MCP servers. No same-UID isolation without <code>--isolate</code>.</p>
+              <p class="mcard__scope">Loads secrets from <code>env</code>, <code>file</code>, <code>command</code> (argv-only, no shell, timeout), or <code>keychain</code> (<code>secret-tool</code> / <code>security</code>) into zeroizing memory, scrubs env vars before spawn, and injects bearer auth or stdio <code>secret_env</code>. No same-UID isolation without <code>--isolate</code>.</p>
             </article>
 
             <article class="mcard reveal" data-level="cooperative">
@@ -309,9 +313,9 @@
                 <span class="mcard__num mono">04</span>
                 <span class="level-badge level-badge--cooperative">Cooperative</span>
               </div>
-              <h3>Git policy wrapper</h3>
+              <h3>CLI policy wrappers</h3>
               <p class="mcard__mech mono">managed_path_wrapper</p>
-              <p class="mcard__scope">Private <code>wrappers/git</code> symlink prepended to child <code>PATH</code>. Force-pushes, destructive ops, and shell aliases require approval by default; unrecognized global options fail closed (<code>git.unknown_global_option</code>). One-shot approvals bind canonical executable, argv, and cwd.</p>
+              <p class="mcard__scope">Private <code>wrappers/&lt;tool&gt;</code> symlinks prepended to child <code>PATH</code> for <code>git</code>, <code>gh</code>, <code>npm</code>, <code>cargo</code>, <code>kubectl</code>, <code>terraform</code>, and custom <code>[cli.&lt;tool&gt;]</code> profiles. Stricter Git defaults require approval for force-pushes, destructive ops, and shell aliases; unrecognized Git global options fail closed. One-shot approvals bind canonical executable, argv, and cwd.</p>
             </article>
 
             <article class="mcard reveal" data-level="cooperative">
@@ -341,7 +345,7 @@
               </div>
               <h3>Linux namespace isolation</h3>
               <p class="mcard__mech mono">bubblewrap_namespaces</p>
-              <p class="mcard__scope">Implemented opt-in boundary on Linux (on <code>master</code>, verified by <code>tests/isolate.rs</code>): unshared user, mount, PID, IPC, UTS, and network namespaces with <code>--die-with-parent</code>, explicit project-only mounts (no host <code>$HOME</code>, <code>~/.ssh</code>, or runs dir), read-only <code>/usr/bin/git</code> wrapper overlay, and Unix-socket MCP bridge. Fails closed if <code>bwrap</code> or user namespaces are unavailable &mdash; zero silent fallback.</p>
+              <p class="mcard__scope">Implemented opt-in boundary on Linux (on <code>master</code>, verified by <code>tests/isolate.rs</code>): unshared user, mount, PID, IPC, UTS, and network namespaces with <code>--die-with-parent</code>, explicit project-only mounts (no host <code>$HOME</code>, <code>~/.ssh</code>, or runs dir), read-only overlays for <code>/usr/bin/git</code> and dedicated non-symlink <code>/usr/bin/&lt;tool&gt;</code> binaries, and Unix-socket MCP bridge. Fails closed if <code>bwrap</code> or user namespaces are unavailable &mdash; zero silent fallback.</p>
             </article>
           </div>
         </div>
@@ -426,11 +430,11 @@
                 <text x="54" y="220" class="node-sub">optional --isolate</text>
               </g>
 
-              <g class="arch-node" data-node="git" tabindex="0" role="button" aria-label="Inspect Git Wrapper node">
+              <g class="arch-node" data-node="git" tabindex="0" role="button" aria-label="Inspect CLI Wrappers node">
                 <rect x="268" y="68" width="186" height="88" rx="12" fill="#181611" stroke="#f4bd61" stroke-width="1.5"/>
                 <text x="284" y="95" class="node-kicker node-kicker--amber">COOPERATIVE</text>
-                <text x="284" y="119" class="node-title">wrappers/git</text>
-                <text x="284" y="140" class="node-sub">SO_PEERCRED + token IPC</text>
+                <text x="284" y="119" class="node-title">wrappers/&lt;tool&gt;</text>
+                <text x="284" y="140" class="node-sub">git, gh, npm, cargo, kubectl…</text>
               </g>
 
               <g class="arch-node" data-node="mcp" tabindex="0" role="button" aria-label="Inspect MCP Proxy node">
@@ -505,12 +509,12 @@
               <h3>Guaranteed today (within scope)</h3>
             </div>
             <ul>
-              <li><span>One-shot FIFO approvals bound to exact canonical executable, argv, cwd (Git) or sorted canonical JSON SHA-256 (MCP), with policy v2 <code>arg_rules</code>.</span></li>
+              <li><span>One-shot FIFO approvals bound to exact canonical executable, argv, cwd (<code>git</code>, <code>gh</code>, <code>npm</code>, <code>cargo</code>, <code>kubectl</code>, <code>terraform</code>, custom <code>[cli.&lt;tool&gt;]</code>) or sorted canonical JSON SHA-256 (MCP), with policy v2 <code>arg_rules</code>.</span></li>
               <li><span><code>TCIFLUSH</code> before every terminal prompt, redacted control/bidi-escaped fields, and 64-byte decision line cap so prewritten <code>a\n</code> cannot sneak past the gate.</span></li>
-              <li><span>Stricter built-in Git defaults (force-push, destructive ops, shell aliases require approval) and denied unrecognized global options (<code>git.unknown_global_option</code>).</span></li>
+              <li><span>Stricter built-in Git defaults (force-push, destructive ops, shell aliases require approval), denied unrecognized global options (<code>git.unknown_global_option</code>), and conservative built-in profiles for common CLIs.</span></li>
               <li><span>Durable causal order: <code>approval.approved</code> &rarr; <code>sync_data</code> &rarr; <code>tool.allow</code> &rarr; <code>sync_data</code> &rarr; authorization returned, inspectable via <code>runs list / show / tail</code>.</span></li>
-              <li><span>Opt-in Linux <code>--isolate</code> via <code>bubblewrap</code> namespaces (fail closed, no silent fallback), project-only mounts, <code>/usr/bin/git</code> overlay, and <code>mcp.sock</code> bridge.</span></li>
-              <li><span>Scrubbed env vars in zeroizing memory, upstream bearer or stdio <code>secret_env</code> injection, and literal redaction for secrets &ge; 8 bytes in metadata, events, prompts, and notifications.</span></li>
+              <li><span>Opt-in Linux <code>--isolate</code> via <code>bubblewrap</code> namespaces (fail closed, no silent fallback), project-only mounts, dedicated binary overlays, and <code>mcp.sock</code> bridge.</span></li>
+              <li><span>Secrets loaded from <code>env</code>, <code>file</code>, <code>command</code> (no-shell argv-only helper with timeout), or <code>keychain</code> (<code>secret-tool</code> / <code>security</code>) in zeroizing memory, with upstream bearer / stdio <code>secret_env</code> injection and literal redaction (&ge; 8 bytes).</span></li>
             </ul>
           </div>
 
@@ -520,10 +524,10 @@
               <h3>Still out of scope</h3>
             </div>
             <ul>
-              <li><span>In default mode (without <code>--isolate</code>): absolute paths (<code>/usr/bin/git</code>), modified child <code>PATH</code>, or alternate binaries bypassing the wrapper.</span></li>
+              <li><span>In default mode (without <code>--isolate</code>): absolute paths (<code>/usr/bin/git</code>), modified child <code>PATH</code>, or alternate binaries bypassing managed wrappers.</span></li>
               <li><span>In default mode: MCP clients bypassing <code>LEGIRON_MCP_URL</code> directly, or descendants escaping cleanup via <code>setsid</code>.</span></li>
-              <li><span>Generalized CLI wrappers beyond Git (<code>gh</code>, <code>kubectl</code>, <code>terraform</code>) and OS keychain / 1Password / <code>pass</code> secret sources.</span></li>
-              <li><span>Landlock/seccomp defense in depth and tamper-evident hash-chained audit logs (same-UID unlink, rename, or inode mutation still possible).</span></li>
+              <li><span>Landlock/seccomp defense in depth (kernel syscall and allow-list hardening beyond <code>bubblewrap</code> namespaces).</span></li>
+              <li><span>Tamper-evident hash-chained audit logs or remote append-only sinks (same-UID unlink, rename, or inode mutation still possible).</span></li>
               <li><span>Short (&lt; 8 byte), encoded, transformed, or unknown secrets &mdash; or child stdout/stderr and upstream responses.</span></li>
               <li><span>macOS/WSL support (after Linux v1.0), rollback of upstream bytes delivered before Kill, or protection from root / kernel compromise.</span></li>
             </ul>
@@ -606,10 +610,16 @@
 <span class="t-line" data-rule-line="approval"><span class="t-key">require_approval</span> = [<span class="t-str">"push"</span>, <span class="t-str">"push.force"</span>]</span>
 <span class="t-line" data-rule-line="default"><span class="t-key">default_decision</span> = <span class="t-str">"allow_and_log"</span></span>
 
+<span class="t-sec">[cli.gh]</span>
+<span class="t-line" data-rule-line="allow"><span class="t-key">allow</span> = [<span class="t-str">"pr list"</span>, <span class="t-str">"pr view"</span>]</span>
+<span class="t-line" data-rule-line="approval"><span class="t-key">require_approval</span> = [<span class="t-str">"pr merge"</span>]</span>
+<span class="t-line" data-rule-line="default"><span class="t-key">default_decision</span> = <span class="t-str">"allow_and_log"</span></span>
+
 <span class="t-sec">[secrets.github_pat]</span>
-<span class="t-key">source</span> = <span class="t-str">"env"</span>
-<span class="t-key">var</span> = <span class="t-str">"GITHUB_TOKEN"</span>
-<span class="t-key">scrub_from_child</span> = <span class="t-bool">true</span>
+<span class="t-key">source</span> = <span class="t-str">"command"</span>
+<span class="t-key">command</span> = <span class="t-str">"op"</span>
+<span class="t-key">args</span> = [<span class="t-str">"read"</span>, <span class="t-str">"op://Private/GitHub/token"</span>]
+<span class="t-key">timeout_secs</span> = <span class="t-num">15</span>
 
 <span class="t-sec">[mcp.servers.github]</span>
 <span class="t-key">url</span> = <span class="t-str">"https://api.githubcopilot.com/mcp/"</span>
@@ -673,8 +683,8 @@
                 <span>PHASE 2</span>
                 <span class="status-pill status-pill--shipped">SHIPPED ON MASTER</span>
               </div>
-              <h3>MCP depth, stricter Git &amp; opt-in <code>--isolate</code></h3>
-              <p>Supervisor-spawned <strong>stdio MCP servers</strong> (<code>secret_env</code> injection), policy v2 argument-level <code>arg_rules</code>, stricter built-in Git defaults (force-push, destructive ops, shell aliases) plus denied unrecognized global options, and opt-in Linux <code>--isolate</code> using <code>bubblewrap</code> namespaces with <code>/usr/bin/git</code> overlay, <code>mcp.sock</code> bridge, and live regression tests.</p>
+              <h3>CLI wrappers, MCP depth, secret helpers &amp; opt-in <code>--isolate</code></h3>
+              <p>Generalized <strong>CLI wrappers</strong> (<code>[cli.&lt;tool&gt;]</code> plus built-in <code>gh</code>, <code>npm</code>, <code>cargo</code>, <code>kubectl</code>, <code>terraform</code> profiles), <code>command</code> and <code>keychain</code> secret sources (no-shell argv-only helpers with timeouts), supervisor-spawned <strong>stdio MCP servers</strong> (<code>secret_env</code> injection), policy v2 argument-level <code>arg_rules</code>, stricter built-in Git defaults plus denied unrecognized global options, and opt-in Linux <code>--isolate</code> using <code>bubblewrap</code> namespaces with dedicated binary overlays, <code>mcp.sock</code> bridge, and live regression tests.</p>
             </article>
 
             <article class="rm-item rm-item--offset reveal">
@@ -683,7 +693,7 @@
                 <span class="status-pill status-pill--next">OPEN &middot; NEXT UP</span>
               </div>
               <h3>Hardened depth &amp; Linux v1.0 readiness</h3>
-              <p>Remaining tracked work in #28: generalized CLI wrappers (<code>gh</code>, <code>kubectl</code>, <code>terraform</code>, #20), additional secret sources (keychain, 1Password, <code>pass</code>, #23), Landlock + seccomp defense in depth (#25), hash-chained tamper-evident audit logs (#26), Homebrew/crates.io distribution (#18), public release checklist (#13), and Linux v1.0 exit criteria (#29).</p>
+              <p>Remaining tracked work in #28: Landlock + seccomp defense in depth (#25), hash-chained tamper-evident audit logs (#26), Homebrew/crates.io distribution (#18), public release checklist (#13), and Linux v1.0 exit criteria (#29).</p>
             </article>
 
             <article class="rm-item reveal">

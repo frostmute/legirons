@@ -29,7 +29,7 @@ When `--isolate` is active, LegIrons spawns the root child inside:
 | `/tmp` | `--tmpfs /tmp` | fresh | private writable temp directory |
 | `/home/agent` | `--tmpfs /home/agent` | fresh | private empty `$HOME` (no host `~/.ssh`, `~/.config`, or credentials) |
 | `<cwd>` | read-write bind | host `<cwd>` | supervised project workspace only |
-| `<wrapper_dir>` | read-only bind | per-run `wrappers/` | managed `git` wrapper |
+| `<wrapper_dir>` | read-only bind | per-run `wrappers/` | managed CLI wrappers (`git`, `gh`, `npm`, `cargo`, `kubectl`, `terraform`, custom `[cli.<tool>]`) |
 | `/run/legiron/control.sock` | bind | per-run `control.sock` | authenticated Unix control socket |
 
 Explicitly **not** mounted:
@@ -49,9 +49,9 @@ Inside `--unshare-net`, the child has no route to the host network or the host l
 
 With `--unshare-pid --die-with-parent`, the child runs under `bwrap`'s tiny PID-1 init inside the PID namespace. Even if a descendant calls `setsid()` to escape the Unix process group, terminating `bwrap` causes the kernel to kill every process remaining in the sandbox PID namespace.
 
-## Git bypass prevention
+## CLI wrapper bypass prevention
 
-Under `--isolate`, the host `legiron` binary is bind-mounted read-only at `/run/legiron/legiron` and overlaid read-only onto `/usr/bin/git` (and the resolved `real_git` path if distinct). `real_git` is not exposed inside the sandbox, so invoking `/usr/bin/git push` (with or without `LEGIRON_CONTROL_SOCKET` / `LEGIRON_RUN_TOKEN`) enters the `legiron` wrapper and fails closed instead of executing real Git directly. Host-side Git RPC execution for allowed Git commands inside `--isolate` is future work.
+Under `--isolate`, the host `legiron` binary is bind-mounted read-only at `/run/legiron/legiron` and overlaid read-only onto `/usr/bin/git` (and the resolved `real_git` path if distinct). For additional wrapped tools, LegIrons also overlays dedicated non-symlink `/usr/bin/<tool>` binaries (and matching-basename canonical binaries under `/usr/`, `/bin/`, `/lib/`, or `/lib64/`), while skipping symlinks (rejected by `bwrap`) and shared multicall binaries. `LEGIRON_WRAPPED_TOOLS` is exported inside the sandbox so multicall dispatch recognizes custom tools. Invoking an overlaid path (with or without `LEGIRON_CONTROL_SOCKET` / `LEGIRON_RUN_TOKEN`) enters the `legiron` wrapper and fails closed instead of executing the real binary directly. Host-side RPC execution for allowed commands inside `--isolate` is future work.
 
 ## Preflight & fail-closed contract
 

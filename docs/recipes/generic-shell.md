@@ -29,6 +29,6 @@ legiron runs tail latest --json
 
 ## Caveats
 
-- Non-UTF-8 Git arguments fail closed.
-- Processes that call `setsid` leave the original process group and are not terminated on shutdown.
-- Only `git` and proxied Streamable HTTP MCP servers are mediated today.
+- Non-UTF-8 arguments to wrapped CLI tools fail closed.
+- In default mode (without `--isolate`), processes that call `setsid` leave the original process group and are not terminated on shutdown.
+- Built-in wrappers cover `git`, `gh`, `npm`, `cargo`, `kubectl`, and `terraform` (plus custom `[cli.<tool>]` sections); both Streamable HTTP and supervisor-spawned `stdio` MCP servers are supported.

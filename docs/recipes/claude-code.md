@@ -73,6 +73,7 @@ legiron runs tail latest --json | grep -E '"mcp.completed"|"approval.required"'
 
 ## Caveats
 
-- Tools that invoke `/usr/bin/git` directly or use `git` via an SDK bypass the managed `PATH` wrapper.
-- Claude Code stdio MCP servers are not proxied until stdio MCP support (`#19`) lands; only Streamable HTTP servers are mediated today.
+- In default mode (without `--isolate`), tools that invoke `/usr/bin/git` directly or use `git` via an SDK bypass the managed `PATH` wrapper.
+- Both Streamable HTTP and supervisor-spawned `transport = "stdio"` MCP servers are supported; see [MCP.md](../MCP.md) for `secret_env` and `arg_rules` configuration.
+- Secrets can also be loaded via `source = "command"` (e.g. `op read op://...` or `pass show ...`) or `source = "keychain"` (`secret-tool` on Linux).
 - Because `LEGIRON_MCP_TOKEN` is intentionally in the child environment, a same-UID agent can inspect it.

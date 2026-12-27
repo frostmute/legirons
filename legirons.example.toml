@@ -1,14 +1,23 @@
 # LegIrons Policy & MCP Broker Configuration
+# Supports policy `version = 1` or `version = 2`.
 # Fail-closed by default: unknown MCP servers are denied, and unmatched tools
 # fall back to each server's `default_decision`.
 
-version = 1
+version = 2
 
 [cli.git]
 allow = ["status", "diff", "log", "show", "branch", "rev-parse"]
 allow_and_log = ["add", "commit", "checkout", "switch", "restore"]
-require_approval = ["push"]
+require_approval = ["push", "push.force"]
 default_decision = "allow_and_log"
+
+# Optional custom CLI tool rules (built-in conservative profiles also exist for
+# gh, npm, cargo, kubectl, and terraform; all remain cooperative PATH wrappers).
+# [cli.gh]
+# allow = ["pr list", "pr view", "issue list"]
+# require_approval = ["pr merge", "release create"]
+# deny = ["repo delete"]
+# default_decision = "allow_and_log"
 
 # Named secrets loaded by supervisor BEFORE spawning child, then scrubbed from child env
 [secrets.github_pat]
@@ -20,6 +29,20 @@ scrub_from_child = true
 source = "env"
 var = "STRIPE_API_KEY"
 scrub_from_child = true
+
+# Optional command helper secret (argv only, no shell, fails closed on error/timeout)
+# [secrets.op_github]
+# source = "command"
+# command = "op"
+# args = ["read", "op://Private/GitHub/token"]
+# timeout_secs = 15
+
+# Optional OS keychain secret (`secret-tool` on Linux, `security` on macOS)
+# [secrets.keychain_token]
+# source = "keychain"
+# service = "legiron-github"
+# account = "dev"
+# timeout_secs = 10
 
 # Upstream Streamable HTTP MCP servers proxied on 127.0.0.1:<ephemeral-port>/mcp/<id>
 [mcp.servers.github]
@@ -38,6 +61,12 @@ allow_and_log = ["create_branch", "add_issue_comment"]
 require_approval = ["create_pull_request", "merge_pull_request", "push_files"]
 deny = ["delete_repository"]
 
+# Optional argument-level MCP rules (JSON pointer `path`, one operator: eq, in, glob, lt, gt)
+[[mcp.servers.github.arg_rules]]
+tool = "push_files"
+decision = "deny"
+when = { path = "/branch", eq = "main" }
+
 [mcp.servers.stripe]
 url = "https://mcp.stripe.com/"
 timeout_secs = 20
@@ -52,3 +81,14 @@ secret = "stripe_live"
 allow = ["list_customers", "retrieve_balance"]
 require_approval = ["create_refund"]
 deny = ["delete_customer"]
+
+# Optional supervisor-spawned stdio MCP server (process-group managed, LEGIRON_* stripped)
+# [mcp.servers.local_fs]
+# transport = "stdio"
+# command = "npx"
+# args = ["-y", "@modelcontextprotocol/server-filesystem", "."]
+# default_decision = "require_approval"
+# [mcp.servers.local_fs.secret_env]
+# API_TOKEN = "github_pat"
+# [mcp.servers.local_fs.rules]
+# allow = ["read_file"]

@@ -1,6 +1,6 @@
 # Isolation Options
 
-LegIrons currently uses none of the isolation mechanisms below. Its PATH wrapper and Unix process group are not a sandbox. This comparison identifies possible primitives for a future opt-in hardened mode; it does not expand today's guarantees.
+LegIrons now implements opt-in Linux `bubblewrap` namespace isolation (`--isolate`; see [ISOLATE_DESIGN.md](ISOLATE_DESIGN.md)). In default mode (without `--isolate`), LegIrons uses none of the isolation mechanisms below—its `PATH` wrappers and Unix process group are not a sandbox. This comparison covers the remaining alternatives and future defense-in-depth options; it does not expand default-mode guarantees.
 
 ## Comparison
 
