@@ -103,7 +103,7 @@ pub enum PolicyCommand {
         #[arg(long)]
         json: bool,
     },
-    /// Explain how a policy evaluates a Git command or MCP tool call.
+    /// Explain how a policy evaluates a CLI command or MCP tool call.
     #[command(name = "explain")]
     Explain {
         /// Path to the TOML policy file.
@@ -111,7 +111,7 @@ pub enum PolicyCommand {
         /// Emit structured JSON instead of formatted text.
         #[arg(long)]
         json: bool,
-        /// Target action: `git <args...>` or `mcp <server> <tool>`.
+        /// Target action: `<tool> <args...>` (e.g. git, gh, npm, cargo, kubectl, terraform) or `mcp <server> <tool>`.
         #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
         action: Vec<String>,
     },

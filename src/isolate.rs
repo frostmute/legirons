@@ -21,6 +21,8 @@ pub struct IsolateSpec {
     pub bwrap_path: PathBuf,
     pub legiron_exe: Option<PathBuf>,
     pub real_git: Option<PathBuf>,
+    pub extra_tool_binaries: Vec<(String, PathBuf)>,
+    pub wrapped_tools: Vec<String>,
     pub cwd: PathBuf,
     pub wrapper_dir: PathBuf,
     pub control_socket: PathBuf,
@@ -327,11 +329,48 @@ pub fn build_bwrap_args(spec: &IsolateSpec) -> Vec<String> {
             if real_git != Path::new("/usr/bin/git") && real_git.exists() {
                 args.extend([
                     "--ro-bind".to_owned(),
-                    legiron_str,
+                    legiron_str.clone(),
                     real_git.to_string_lossy().into_owned(),
                 ]);
             }
         }
+        // Overlay dedicated non-symlink /usr/bin/<tool> (or matching-basename canonical
+        // binaries under mounted system dirs) so direct path calls cannot bypass mediation;
+        // skip symlinks (bwrap rejects symlink destinations) and shared multicall binaries.
+        for (tool, real_path) in &spec.extra_tool_binaries {
+            let usr_bin = Path::new("/usr/bin").join(tool);
+            if std::fs::symlink_metadata(&usr_bin).is_ok_and(|m| m.is_file()) {
+                args.extend([
+                    "--ro-bind".to_owned(),
+                    legiron_str.clone(),
+                    usr_bin.to_string_lossy().into_owned(),
+                ]);
+            }
+            let in_system_tree = ["/usr/", "/bin/", "/lib/", "/lib64/"]
+                .iter()
+                .any(|prefix| real_path.starts_with(prefix));
+            if real_path != &usr_bin
+                && in_system_tree
+                && std::fs::symlink_metadata(real_path).is_ok_and(|m| m.is_file())
+                && real_path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n == tool)
+            {
+                args.extend([
+                    "--ro-bind".to_owned(),
+                    legiron_str.clone(),
+                    real_path.to_string_lossy().into_owned(),
+                ]);
+            }
+        }
+    }
+    if !spec.wrapped_tools.is_empty() {
+        args.extend([
+            "--setenv".to_owned(),
+            "LEGIRON_WRAPPED_TOOLS".to_owned(),
+            spec.wrapped_tools.join(","),
+        ]);
     }
     if let (Some(mcp_socket), Some(mcp_token)) = (&spec.mcp_socket, &spec.mcp_token) {
         args.extend([
@@ -394,6 +433,8 @@ mod tests {
             bwrap_path: PathBuf::from("/usr/bin/bwrap"),
             legiron_exe: Some(PathBuf::from("/opt/legiron")),
             real_git: Some(PathBuf::from("/usr/bin/git")),
+            extra_tool_binaries: vec![("cargo".to_owned(), PathBuf::from("/usr/bin/mise"))],
+            wrapped_tools: vec!["cargo".to_owned(), "git".to_owned()],
             cwd: PathBuf::from("/work/project"),
             wrapper_dir: PathBuf::from("/tmp/run/wrappers"),
             control_socket: PathBuf::from("/tmp/run/control.sock"),
@@ -433,6 +474,12 @@ mod tests {
         assert!(args
             .windows(3)
             .any(|w| w == ["--ro-bind", "/opt/legiron", "/usr/bin/git"]));
+        assert!(!args
+            .windows(3)
+            .any(|w| w == ["--ro-bind", "/opt/legiron", "/usr/bin/mise"]));
+        assert!(args
+            .windows(3)
+            .any(|w| w == ["--setenv", "LEGIRON_WRAPPED_TOOLS", "cargo,git"]));
         assert!(args.iter().any(|a| a == INTERNAL_MCP_BRIDGE_FLAG));
         assert!(!args.iter().any(|a| a.contains(".ssh")));
     }

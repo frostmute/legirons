@@ -4,8 +4,9 @@ use crate::approval::{
 };
 use crate::control::AuthorizationGate;
 use crate::events::{Event, EventSink, EventWriter};
-use crate::policy::{git_operation, Action, Decision, PolicyEngine};
+use crate::policy::{cli_operation, Action, Decision, PolicyEngine};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::Shutdown;
 use std::os::fd::AsRawFd;
@@ -118,6 +119,7 @@ pub struct IpcServer {
     approval: ApprovalClient,
     owned_approval: Option<ApprovalCoordinator>,
     real_git: PathBuf,
+    real_tools: Arc<HashMap<String, PathBuf>>,
     policy: Arc<PolicyEngine>,
     expected_uid: libc::uid_t,
 }
@@ -176,6 +178,8 @@ impl IpcServer {
             let _ = unlink_socket_if_same(&socket_path, socket_identity);
             return Err(error);
         }
+        let mut real_tools = HashMap::new();
+        real_tools.insert("git".to_owned(), real_git.clone());
         Ok(Self {
             socket_path,
             socket_identity,
@@ -188,6 +192,7 @@ impl IpcServer {
             approval,
             owned_approval: None,
             real_git,
+            real_tools: Arc::new(real_tools),
             policy: Arc::new(PolicyEngine::new()),
             expected_uid: unsafe { libc::geteuid() },
         })
@@ -206,7 +211,7 @@ impl IpcServer {
         let handlers = Arc::clone(&self.handlers);
         let events = Arc::clone(&self.events);
         let approval = self.approval.clone();
-        let real_git = self.real_git.clone();
+        let real_tools = Arc::clone(&self.real_tools);
         let policy = Arc::clone(&self.policy);
         let expected_uid = self.expected_uid;
         match thread::Builder::new()
@@ -228,7 +233,7 @@ impl IpcServer {
                             let authorization = authorization.clone();
                             let events = Arc::clone(&events);
                             let approval = approval.clone();
-                            let real_git = real_git.clone();
+                            let real_tools = Arc::clone(&real_tools);
                             let policy = Arc::clone(&policy);
                             let handle = thread::spawn(move || {
                                 handle_connection(
@@ -237,7 +242,7 @@ impl IpcServer {
                                     authorization,
                                     events,
                                     approval,
-                                    real_git,
+                                    real_tools,
                                     policy,
                                 )
                             });
@@ -267,6 +272,13 @@ impl IpcServer {
 
     pub fn set_policy(&mut self, policy: Arc<PolicyEngine>) {
         self.policy = policy;
+    }
+
+    pub fn set_real_tools(&mut self, mut tools: HashMap<String, PathBuf>) {
+        tools
+            .entry("git".to_owned())
+            .or_insert_with(|| self.real_git.clone());
+        self.real_tools = Arc::new(tools);
     }
 
     pub fn authorization_gate(&self) -> AuthorizationGate {
@@ -348,7 +360,7 @@ fn handle_connection(
     authorization: AuthorizationGate,
     events: Arc<dyn EventSink>,
     approval: ApprovalClient,
-    real_git: PathBuf,
+    real_tools: Arc<HashMap<String, PathBuf>>,
     policy: Arc<PolicyEngine>,
 ) {
     if stream.set_read_timeout(Some(IO_TIMEOUT)).is_err()
@@ -382,14 +394,21 @@ fn handle_connection(
         );
         return;
     }
-    if request.tool != "git" || request.argv.first().map(String::as_str) != Some("git") {
+    let Some(real_executable) = real_tools.get(&request.tool).cloned() else {
+        let _ = write_response(
+            &mut stream,
+            &IpcResponse::deny("request.invalid", "invalid intercepted action"),
+        );
+        return;
+    };
+    if request.argv.first().map(String::as_str) != Some(request.tool.as_str()) {
         let _ = write_response(
             &mut stream,
             &IpcResponse::deny("request.invalid", "invalid intercepted action"),
         );
         return;
     }
-    let operation = git_operation(&request.argv);
+    let operation = cli_operation(&request.tool, &request.argv);
     let action = Action {
         tool: request.tool.clone(),
         operation: operation.clone(),
@@ -434,7 +453,7 @@ fn handle_connection(
                     "control plane event write failed",
                 ))
             } else {
-                let response = IpcResponse::allow(&decision, &action, &real_git, None);
+                let response = IpcResponse::allow(&decision, &action, &real_executable, None);
                 let _ = write_response(&mut stream, &response);
                 drop(gate);
                 None
@@ -458,7 +477,7 @@ fn handle_connection(
         ),
         Decision::RequireApproval { rule_id, reason } => match approval.submit(
             action.clone(),
-            real_git.clone(),
+            real_executable,
             rule_id.clone(),
             reason.clone(),
         ) {

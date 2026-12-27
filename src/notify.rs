@@ -214,6 +214,11 @@ mod tests {
                     source: "file".to_owned(),
                     var: None,
                     path: Some(secret_file),
+                    command: None,
+                    args: Vec::new(),
+                    service: None,
+                    account: None,
+                    timeout_secs: 10,
                     scrub_from_child: true,
                 },
             )]))

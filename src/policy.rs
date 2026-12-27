@@ -53,10 +53,38 @@ pub struct GitPolicy {
     pub default_decision: PolicyDecision,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ToolPolicy {
+    #[serde(default)]
+    pub allow: Vec<String>,
+    #[serde(default)]
+    pub allow_and_log: Vec<String>,
+    #[serde(default)]
+    pub require_approval: Vec<String>,
+    #[serde(default)]
+    pub deny: Vec<String>,
+    pub default_decision: PolicyDecision,
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct CliPolicy {
     pub git: Option<GitPolicy>,
+    #[serde(flatten)]
+    pub tools: HashMap<String, ToolPolicy>,
+}
+
+pub const BUILTIN_CLI_TOOLS: &[&str] = &["git", "gh", "npm", "cargo", "kubectl", "terraform"];
+
+pub fn valid_cli_tool_name(name: &str) -> bool {
+    !name.is_empty()
+        && name != "."
+        && name != ".."
+        && name.len() <= 64
+        && name.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_' || byte == b'.'
+        })
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -65,6 +93,13 @@ pub struct SecretSpec {
     pub source: String,
     pub var: Option<String>,
     pub path: Option<PathBuf>,
+    pub command: Option<String>,
+    #[serde(default)]
+    pub args: Vec<String>,
+    pub service: Option<String>,
+    pub account: Option<String>,
+    #[serde(default = "default_secret_timeout")]
+    pub timeout_secs: u64,
     #[serde(default = "default_true")]
     pub scrub_from_child: bool,
 }
@@ -280,6 +315,10 @@ fn default_true() -> bool {
     true
 }
 
+fn default_secret_timeout() -> u64 {
+    10
+}
+
 fn default_timeout() -> u64 {
     30
 }
@@ -326,14 +365,42 @@ impl PolicyConfig {
             match spec.source.as_str() {
                 "env"
                     if spec.var.as_deref().is_some_and(|v| !v.is_empty())
-                        && spec.path.is_none() => {}
+                        && spec.path.is_none()
+                        && spec.command.is_none()
+                        && spec.args.is_empty()
+                        && spec.service.is_none()
+                        && spec.account.is_none() => {}
                 "file"
                     if spec
                         .path
                         .as_ref()
                         .is_some_and(|p| !p.as_os_str().is_empty())
-                        && spec.var.is_none() => {}
+                        && spec.var.is_none()
+                        && spec.command.is_none()
+                        && spec.args.is_empty()
+                        && spec.service.is_none()
+                        && spec.account.is_none() => {}
+                "command"
+                    if spec.command.as_deref().is_some_and(|c| !c.is_empty())
+                        && spec.timeout_secs > 0
+                        && spec.var.is_none()
+                        && spec.path.is_none()
+                        && spec.service.is_none()
+                        && spec.account.is_none() => {}
+                "keychain"
+                    if spec.service.as_deref().is_some_and(|s| !s.is_empty())
+                        && spec.account.as_deref().is_some_and(|a| !a.is_empty())
+                        && spec.timeout_secs > 0
+                        && spec.var.is_none()
+                        && spec.path.is_none()
+                        && spec.command.is_none()
+                        && spec.args.is_empty() => {}
                 _ => bail!("invalid source for secret {name}"),
+            }
+        }
+        for tool in self.cli.tools.keys() {
+            if !valid_cli_tool_name(tool) || tool.eq_ignore_ascii_case("git") {
+                bail!("invalid CLI policy tool name `{tool}`");
             }
         }
         for (name, server) in &self.mcp.servers {
@@ -413,6 +480,19 @@ impl PolicyConfig {
                     }
                 }
             }
+        }
+        let mut cli_tools: Vec<_> = self.cli.tools.iter().collect();
+        cli_tools.sort_by_key(|(name, _)| *name);
+        for (tool, policy) in cli_tools {
+            let scope = format!("cli.{tool}");
+            collect_rule_warnings(
+                &scope,
+                &policy.deny,
+                &policy.require_approval,
+                &policy.allow_and_log,
+                &policy.allow,
+                &mut warnings,
+            );
         }
         let mut servers: Vec<_> = self.mcp.servers.iter().collect();
         servers.sort_by_key(|(name, _)| *name);
@@ -1069,6 +1149,28 @@ impl PolicyEngine {
         self.evaluate_with_match(action).0
     }
 
+    pub fn is_supported_cli_tool(&self, tool: &str) -> bool {
+        BUILTIN_CLI_TOOLS.contains(&tool)
+            || self
+                .config
+                .as_ref()
+                .is_some_and(|config| config.cli.tools.contains_key(tool))
+    }
+
+    pub fn configured_cli_tools(&self) -> Vec<String> {
+        let mut tools: std::collections::BTreeSet<String> = BUILTIN_CLI_TOOLS
+            .iter()
+            .filter(|name| **name != "git")
+            .map(|name| (*name).to_owned())
+            .collect();
+        if let Some(config) = &self.config {
+            for tool in config.cli.tools.keys() {
+                tools.insert(tool.clone());
+            }
+        }
+        tools.into_iter().collect()
+    }
+
     pub fn explain(&self, action: &Action) -> PolicyExplanation {
         let (decision, matched_by, shadowed) = self.evaluate_with_match(action);
         let (decision_name, reason) = decision_label_and_reason(&decision);
@@ -1077,9 +1179,14 @@ impl PolicyEngine {
                 rule_id.clone()
             }
             Decision::Allow | Decision::AllowAndLog => {
-                format!("{}.{}", action.tool.to_ascii_lowercase(), action.operation)
+                if action.operation.is_empty() {
+                    action.tool.to_ascii_lowercase()
+                } else {
+                    format!("{}.{}", action.tool.to_ascii_lowercase(), action.operation)
+                }
             }
         };
+        let scope = format!("cli.{}", action.tool.to_ascii_lowercase());
         PolicyExplanation {
             target: if action.argv.is_empty() {
                 format!("{} {}", action.tool, action.operation)
@@ -1092,17 +1199,25 @@ impl PolicyEngine {
             matched_by: matched_by.to_owned(),
             shadowed_rules: shadowed
                 .into_iter()
-                .map(|tier| format!("cli.git.{tier}"))
+                .map(|tier| format!("{scope}.{tier}"))
                 .collect(),
         }
     }
 
     fn evaluate_with_match(&self, action: &Action) -> (Decision, &'static str, Vec<&'static str>) {
         if !action.tool.eq_ignore_ascii_case("git") {
+            let tool = action.tool.as_str();
+            let candidates = cli_operation_candidates(tool, &action.argv, &action.operation);
+            if let Some(policy) = self.config.as_ref().and_then(|c| c.cli.tools.get(tool)) {
+                return evaluate_tool_policy(tool, &candidates, policy);
+            }
+            if let Some(profile) = builtin_tool_profile(tool) {
+                return evaluate_builtin_tool_profile(tool, &candidates, profile);
+            }
             return (
                 Decision::Deny {
                     rule_id: "tool.unsupported".to_owned(),
-                    reason: "only git interception is supported".to_owned(),
+                    reason: format!("no interception policy is configured for `{tool}`"),
                 },
                 "unsupported_tool",
                 Vec::new(),
@@ -1207,6 +1322,298 @@ impl PolicyEngine {
         };
         (decision, "builtin_default", Vec::new())
     }
+}
+
+struct BuiltinToolProfile {
+    allow: &'static [&'static str],
+    require_approval: &'static [&'static str],
+}
+
+fn builtin_tool_profile(tool: &str) -> Option<BuiltinToolProfile> {
+    match tool {
+        "gh" => Some(BuiltinToolProfile {
+            allow: &[
+                "auth status",
+                "issue list",
+                "issue view",
+                "issue status",
+                "pr list",
+                "pr view",
+                "pr status",
+                "pr checks",
+                "pr diff",
+                "repo view",
+                "repo list",
+                "run list",
+                "run view",
+                "release list",
+                "release view",
+                "status",
+                "version",
+            ],
+            require_approval: &[
+                "pr merge",
+                "pr close",
+                "repo delete",
+                "repo archive",
+                "release create",
+                "release delete",
+                "release edit",
+                "secret set",
+                "secret delete",
+                "variable set",
+                "variable delete",
+                "workflow run",
+                "api",
+            ],
+        }),
+        "npm" => Some(BuiltinToolProfile {
+            allow: &[
+                "ls", "list", "view", "info", "search", "outdated", "audit", "whoami", "help",
+                "version",
+            ],
+            require_approval: &[
+                "publish",
+                "unpublish",
+                "deprecate",
+                "dist-tag add",
+                "dist-tag rm",
+                "owner add",
+                "owner rm",
+                "access",
+                "token create",
+                "token revoke",
+                "login",
+                "logout",
+            ],
+        }),
+        "cargo" => Some(BuiltinToolProfile {
+            allow: &[
+                "check", "build", "test", "clippy", "fmt", "doc", "metadata", "tree", "search",
+                "version", "help",
+            ],
+            require_approval: &["publish", "yank", "owner", "login", "logout"],
+        }),
+        "kubectl" => Some(BuiltinToolProfile {
+            allow: &[
+                "get",
+                "describe",
+                "logs",
+                "explain",
+                "api-resources",
+                "api-versions",
+                "cluster-info",
+                "version",
+                "top",
+                "config view",
+                "config get-contexts",
+                "config current-context",
+            ],
+            require_approval: &[
+                "apply",
+                "delete",
+                "create",
+                "replace",
+                "patch",
+                "edit",
+                "scale",
+                "rollout restart",
+                "rollout undo",
+                "drain",
+                "cordon",
+                "taint",
+                "exec",
+                "cp",
+                "port-forward",
+                "label",
+                "annotate",
+                "autoscale",
+                "expose",
+                "run",
+                "set",
+            ],
+        }),
+        "terraform" => Some(BuiltinToolProfile {
+            allow: &[
+                "version",
+                "validate",
+                "fmt",
+                "show",
+                "output",
+                "state list",
+                "state show",
+                "providers",
+                "graph",
+                "plan",
+            ],
+            require_approval: &[
+                "apply",
+                "destroy",
+                "import",
+                "taint",
+                "untaint",
+                "force-unlock",
+                "state rm",
+                "state mv",
+                "state push",
+                "workspace delete",
+                "workspace new",
+            ],
+        }),
+        _ => None,
+    }
+}
+
+fn tool_global_flag_takes_value(tool: &str, flag: &str) -> bool {
+    match tool {
+        "gh" => matches!(flag, "-R" | "--repo" | "--hostname"),
+        "npm" => matches!(flag, "--prefix" | "--registry" | "--cache" | "--userconfig"),
+        "cargo" => matches!(
+            flag,
+            "-C" | "--manifest-path" | "--target" | "--profile" | "--color" | "--config" | "-Z"
+        ),
+        "kubectl" => matches!(
+            flag,
+            "-n" | "--namespace"
+                | "--context"
+                | "--kubeconfig"
+                | "--cluster"
+                | "--user"
+                | "-s"
+                | "--server"
+                | "-v"
+        ),
+        "terraform" => matches!(flag, "-chdir"),
+        _ => false,
+    }
+}
+
+fn is_subcommand_token(token: &str) -> bool {
+    !token.is_empty()
+        && !token.starts_with('-')
+        && !token.bytes().all(|b| b.is_ascii_digit())
+        && !token
+            .bytes()
+            .any(|b| matches!(b, b'/' | b'\\' | b'.' | b'=' | b':'))
+}
+
+/// Extract the primary subcommand path (up to 3 positional tokens, space-separated)
+/// for a generic CLI invocation, skipping leading global flags.
+pub fn cli_operation(tool: &str, argv: &[String]) -> String {
+    if tool.eq_ignore_ascii_case("git") {
+        return git_operation(argv);
+    }
+    let mut parts: Vec<String> = Vec::with_capacity(3);
+    let mut iter = argv.iter().skip(1);
+    while let Some(arg) = iter.next() {
+        if arg == "--" {
+            break;
+        }
+        if parts.is_empty() && arg.starts_with('-') {
+            if !arg.contains('=') && tool_global_flag_takes_value(tool, arg) {
+                let _ = iter.next();
+            }
+            continue;
+        }
+        if !is_subcommand_token(arg) {
+            break;
+        }
+        parts.push(arg.to_ascii_lowercase());
+        if parts.len() == 3 {
+            break;
+        }
+    }
+    parts.join(" ")
+}
+
+fn cli_operation_candidates(tool: &str, argv: &[String], fallback_op: &str) -> Vec<String> {
+    let primary = if argv.is_empty() {
+        fallback_op.trim().to_ascii_lowercase()
+    } else {
+        cli_operation(tool, argv)
+    };
+    if primary.is_empty() {
+        return vec![String::new()];
+    }
+    let tokens: Vec<&str> = primary.split_whitespace().collect();
+    let mut candidates = Vec::with_capacity(tokens.len());
+    for len in (1..=tokens.len()).rev() {
+        candidates.push(tokens[..len].join(" "));
+    }
+    candidates
+}
+
+fn rule_id_for_tool(tool: &str, op: &str) -> String {
+    if op.is_empty() {
+        tool.to_ascii_lowercase()
+    } else {
+        format!("{}.{}", tool.to_ascii_lowercase(), op.replace(' ', "."))
+    }
+}
+
+fn evaluate_tool_policy(
+    tool: &str,
+    candidates: &[String],
+    policy: &ToolPolicy,
+) -> (Decision, &'static str, Vec<&'static str>) {
+    let mut fallback_match = None;
+    for candidate in candidates {
+        let matched = decide_rules(
+            candidate,
+            &policy.deny,
+            &policy.require_approval,
+            &policy.allow_and_log,
+            &policy.allow,
+            policy.default_decision,
+        );
+        if matched.matched_by != "default_decision" {
+            return (
+                matched
+                    .decision
+                    .to_decision(rule_id_for_tool(tool, candidate)),
+                matched.matched_by,
+                matched.shadowed,
+            );
+        }
+        if fallback_match.is_none() {
+            fallback_match = Some((matched, candidate.as_str()));
+        }
+    }
+    let (matched, op) = fallback_match.expect("candidates is non-empty");
+    (
+        matched.decision.to_decision(rule_id_for_tool(tool, op)),
+        matched.matched_by,
+        matched.shadowed,
+    )
+}
+
+fn evaluate_builtin_tool_profile(
+    tool: &str,
+    candidates: &[String],
+    profile: BuiltinToolProfile,
+) -> (Decision, &'static str, Vec<&'static str>) {
+    for candidate in candidates {
+        if profile
+            .require_approval
+            .iter()
+            .any(|entry| *entry == candidate)
+        {
+            return (
+                Decision::RequireApproval {
+                    rule_id: rule_id_for_tool(tool, candidate),
+                    reason: format!(
+                        "`{tool} {candidate}` modifies remote or shared state and requires explicit operator approval"
+                    ),
+                },
+                "builtin_default",
+                Vec::new(),
+            );
+        }
+        if profile.allow.iter().any(|entry| *entry == candidate) {
+            return (Decision::Allow, "builtin_default", Vec::new());
+        }
+    }
+    (Decision::AllowAndLog, "builtin_default", Vec::new())
 }
 
 struct RuleMatch {
@@ -1400,6 +1807,11 @@ deny = ["remove"]
                 source: "env".into(),
                 var: Some("TOKEN".into()),
                 path: None,
+                command: None,
+                args: Vec::new(),
+                service: None,
+                account: None,
+                timeout_secs: 10,
                 scrub_from_child: true,
             },
         );
@@ -1733,5 +2145,146 @@ when = { path = "/flag", eq = true }
             engine.evaluate_mcp_with_args("github", "push_files", Some(&serde_json::json!({}))),
             Decision::RequireApproval { .. }
         ));
+    }
+
+    #[test]
+    fn builtin_cli_profiles_classify_subcommands_and_global_flags() {
+        let engine = PolicyEngine::new();
+        let eval = |tool: &str, argv: &[&str]| {
+            engine.evaluate(&Action {
+                tool: tool.to_owned(),
+                operation: cli_operation(
+                    tool,
+                    &argv.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>(),
+                ),
+                argv: argv.iter().map(|s| (*s).to_owned()).collect(),
+                cwd: PathBuf::from("/tmp"),
+            })
+        };
+
+        assert_eq!(eval("gh", &["gh", "pr", "list"]), Decision::Allow);
+        assert_eq!(
+            eval("gh", &["gh", "-R", "org/repo", "pr", "view", "42"]),
+            Decision::Allow
+        );
+        assert!(matches!(
+            eval("gh", &["gh", "-R", "org/repo", "pr", "merge", "42"]),
+            Decision::RequireApproval { rule_id, .. } if rule_id == "gh.pr.merge"
+        ));
+        assert!(matches!(
+            eval("npm", &["npm", "--prefix", "pkg", "publish", "--access", "public"]),
+            Decision::RequireApproval { rule_id, .. } if rule_id == "npm.publish"
+        ));
+        assert_eq!(eval("npm", &["npm", "view", "serde"]), Decision::Allow);
+        assert!(matches!(
+            eval("cargo", &["cargo", "publish", "--dry-run"]),
+            Decision::RequireApproval { rule_id, .. } if rule_id == "cargo.publish"
+        ));
+        assert_eq!(
+            eval("cargo", &["cargo", "test", "--locked"]),
+            Decision::Allow
+        );
+        assert!(matches!(
+            eval("kubectl", &["kubectl", "-n", "prod", "delete", "pod", "api"]),
+            Decision::RequireApproval { rule_id, .. } if rule_id == "kubectl.delete"
+        ));
+        assert!(matches!(
+            eval("kubectl", &["kubectl", "--context", "prod", "apply", "-f", "deploy.yaml"]),
+            Decision::RequireApproval { rule_id, .. } if rule_id == "kubectl.apply"
+        ));
+        assert_eq!(
+            eval("kubectl", &["kubectl", "-n", "prod", "get", "pods"]),
+            Decision::Allow
+        );
+        assert!(matches!(
+            eval("terraform", &["terraform", "-chdir=infra", "destroy"]),
+            Decision::RequireApproval { rule_id, .. } if rule_id == "terraform.destroy"
+        ));
+        assert_eq!(eval("terraform", &["terraform", "plan"]), Decision::Allow);
+    }
+
+    #[test]
+    fn custom_cli_tool_policy_validates_precedence_and_specificity() {
+        let source = r#"
+version = 1
+
+[cli.gh]
+allow = ["pr", "pr list"]
+require_approval = ["pr merge"]
+deny = ["repo delete"]
+default_decision = "allow_and_log"
+"#;
+        let engine = PolicyEngine {
+            config: Some(toml::from_str::<PolicyConfig>(source).unwrap()),
+        };
+        engine.config().unwrap().validate().unwrap();
+        let make = |argv: &[&str]| Action {
+            tool: "gh".to_owned(),
+            operation: cli_operation(
+                "gh",
+                &argv.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>(),
+            ),
+            argv: argv.iter().map(|s| (*s).to_owned()).collect(),
+            cwd: PathBuf::from("/tmp"),
+        };
+        assert_eq!(
+            engine.evaluate(&make(&["gh", "pr", "list"])),
+            Decision::Allow
+        );
+        assert_eq!(
+            engine.evaluate(&make(&["gh", "pr", "view", "1"])),
+            Decision::Allow
+        );
+        assert!(matches!(
+            engine.evaluate(&make(&["gh", "pr", "merge", "1"])),
+            Decision::RequireApproval { rule_id, .. } if rule_id == "gh.pr.merge"
+        ));
+        assert!(matches!(
+            engine.evaluate(&make(&["gh", "repo", "delete", "foo"])),
+            Decision::Deny { rule_id, .. } if rule_id == "gh.repo.delete"
+        ));
+        assert!(engine.config().unwrap().warnings().is_empty());
+
+        let bad_name: PolicyConfig = toml::from_str(
+            r#"
+version = 1
+[cli."../evil"]
+default_decision = "deny"
+"#,
+        )
+        .unwrap();
+        assert!(bad_name.validate().is_err());
+    }
+
+    #[test]
+    fn secret_spec_validates_command_and_keychain_sources() {
+        let valid: PolicyConfig = toml::from_str(
+            r#"
+version = 1
+[secrets.op_token]
+source = "command"
+command = "op"
+args = ["read", "op://Private/GitHub/token"]
+timeout_secs = 15
+
+[secrets.keychain_token]
+source = "keychain"
+service = "legiron-github"
+account = "frost"
+"#,
+        )
+        .unwrap();
+        valid.validate().unwrap();
+
+        for invalid in [
+            "version = 1\n[secrets.bad]\nsource = \"command\"\n",
+            "version = 1\n[secrets.bad]\nsource = \"command\"\ncommand = \"op\"\ntimeout_secs = 0\n",
+            "version = 1\n[secrets.bad]\nsource = \"command\"\ncommand = \"op\"\nvar = \"X\"\n",
+            "version = 1\n[secrets.bad]\nsource = \"keychain\"\nservice = \"svc\"\n",
+            "version = 1\n[secrets.bad]\nsource = \"keychain\"\nservice = \"svc\"\naccount = \"acct\"\nargs = [\"x\"]\n",
+        ] {
+            let parsed: PolicyConfig = toml::from_str(invalid).unwrap();
+            assert!(parsed.validate().is_err(), "expected error for: {invalid}");
+        }
     }
 }

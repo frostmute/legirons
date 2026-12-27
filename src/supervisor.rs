@@ -248,13 +248,24 @@ impl Supervisor {
         } else {
             None
         };
-        let recorder = self.init_run_metadata(command, args, cwd, &policy, &vault)?;
-        let run_lock = RunLock::acquire(&self.run_dir)?;
-        install_signal_handlers().context("failed to install signal handlers")?;
-
         let original_path = std::env::var_os("PATH").unwrap_or_default();
         let real_git = wrappers::discover_real_binary("git")
             .ok_or_else(|| anyhow!("cannot locate an executable git on PATH"))?;
+        let mut real_tools = std::collections::HashMap::new();
+        real_tools.insert("git".to_owned(), real_git.clone());
+        let mut wrapped_tools = vec!["git".to_owned()];
+        for tool in policy.configured_cli_tools() {
+            if let Some(path) = wrappers::discover_real_binary(&tool) {
+                real_tools.insert(tool.clone(), path);
+                wrapped_tools.push(tool);
+            }
+        }
+        wrapped_tools.sort();
+        let recorder =
+            self.init_run_metadata(command, args, cwd, &policy, &vault, &wrapped_tools)?;
+        let run_lock = RunLock::acquire(&self.run_dir)?;
+        install_signal_handlers().context("failed to install signal handlers")?;
+
         let audit = audit_factory(&recorder);
         let approvals = ApprovalCoordinator::pending(approval_config, Arc::clone(&audit));
         let resolver = approvals.register_resolver();
@@ -282,6 +293,7 @@ impl Supervisor {
         )
         .context("failed to bind run control socket")?;
         ipc.set_policy(Arc::clone(&policy));
+        ipc.set_real_tools(real_tools.clone());
         let mcp = match &vault {
             Some(vault) => Some(
                 McpProxyServer::start(McpProxyContext {
@@ -297,14 +309,15 @@ impl Supervisor {
             ),
             None => None,
         };
-        let wrapper_dir = match wrappers::create_wrapper_dir(&self.run_dir) {
-            Ok(path) => path,
-            Err(error) => {
-                let _ = ipc.shutdown();
-                return Err(error).context("failed to create per-run wrappers");
-            }
-        };
-        let wrapper_guard = WrapperGuard::new(wrapper_dir);
+        let wrapper_dir =
+            match wrappers::create_wrapper_dir_for_tools(&self.run_dir, &wrapped_tools) {
+                Ok(path) => path,
+                Err(error) => {
+                    let _ = ipc.shutdown();
+                    return Err(error).context("failed to create per-run wrappers");
+                }
+            };
+        let wrapper_guard = WrapperGuard::new(wrapper_dir, wrapped_tools.clone());
         let child_path = wrappers::wrapper_path(wrapper_guard.path(), &original_path)
             .context("failed to construct child PATH")?;
         let mcp_bridge = if bwrap_path.is_some() {
@@ -333,6 +346,7 @@ impl Supervisor {
             mcp.as_ref(),
             &socket_path,
             &token,
+            &wrapped_tools,
         );
         if let Some(bwrap_path) = bwrap_path {
             let legiron_exe = if !self.resolver_executable.as_os_str().is_empty() {
@@ -340,10 +354,17 @@ impl Supervisor {
             } else {
                 std::env::current_exe().ok()
             };
+            let extra_tool_binaries = real_tools
+                .iter()
+                .filter(|(name, _)| name.as_str() != "git")
+                .map(|(name, path)| (name.clone(), path.clone()))
+                .collect();
             let spec = crate::isolate::IsolateSpec {
                 bwrap_path,
                 legiron_exe,
                 real_git: Some(real_git),
+                extra_tool_binaries,
+                wrapped_tools,
                 cwd: PathBuf::from(cwd),
                 wrapper_dir: wrapper_guard.path().to_path_buf(),
                 control_socket: socket_path.clone(),
@@ -403,11 +424,12 @@ impl Supervisor {
         cwd: &str,
         policy: &PolicyEngine,
         vault: &Option<Arc<SecretVault>>,
+        wrapped_tools: &[String],
     ) -> Result<EventRecorder> {
         let events =
             EventWriter::new_with_vault(self.run_dir.clone(), self.run_id.clone(), vault.clone())
                 .context("failed to create private event log")?;
-        let enforcement = build_enforcement_manifest(policy, self.isolate);
+        let enforcement = build_enforcement_manifest(policy, self.isolate, wrapped_tools);
         let redact = |value: &str| match vault {
             Some(vault) => vault.redact(value),
             None => value.to_owned(),
@@ -826,8 +848,24 @@ struct StartedRun {
     wrapper_guard: WrapperGuard,
 }
 
-fn build_enforcement_manifest(policy: &PolicyEngine, isolate: bool) -> EnforcementManifest {
+fn build_enforcement_manifest(
+    policy: &PolicyEngine,
+    isolate: bool,
+    wrapped_tools: &[String],
+) -> EnforcementManifest {
     let mut enforcement = EnforcementManifest::default();
+    for tool in wrapped_tools {
+        if tool != "git" {
+            enforcement.cli_tools.insert(
+                tool.clone(),
+                EnforcementCapability {
+                    level: EnforcementLevel::Cooperative,
+                    mechanism: "managed_path_wrapper",
+                    scope: "tool resolved through the supplied child PATH",
+                },
+            );
+        }
+    }
     if isolate {
         enforcement.isolation = Some(EnforcementCapability {
             level: EnforcementLevel::Enforced,
@@ -899,6 +937,7 @@ fn build_child_command(
     mcp: Option<&McpProxyServer>,
     socket_path: &Path,
     token: &str,
+    wrapped_tools: &[String],
 ) -> Command {
     let mut child_command = Command::new(command);
     child_command
@@ -923,7 +962,8 @@ fn build_child_command(
     }
     child_command
         .env("LEGIRON_CONTROL_SOCKET", socket_path)
-        .env("LEGIRON_RUN_TOKEN", token);
+        .env("LEGIRON_RUN_TOKEN", token)
+        .env("LEGIRON_WRAPPED_TOOLS", wrapped_tools.join(","));
     use std::os::unix::process::CommandExt;
     child_command.process_group(0);
     child_command
@@ -1116,11 +1156,15 @@ fn synthetic_failure_status() -> ExitStatus {
 
 struct WrapperGuard {
     path: Option<PathBuf>,
+    tools: Vec<String>,
 }
 
 impl WrapperGuard {
-    fn new(path: PathBuf) -> Self {
-        Self { path: Some(path) }
+    fn new(path: PathBuf, tools: Vec<String>) -> Self {
+        Self {
+            path: Some(path),
+            tools,
+        }
     }
 
     fn path(&self) -> &Path {
@@ -1129,7 +1173,7 @@ impl WrapperGuard {
 
     fn cleanup(&mut self) -> std::io::Result<()> {
         if let Some(path) = self.path.as_deref() {
-            wrappers::remove_wrapper_dir(path)?;
+            wrappers::remove_wrapper_dir_for_tools(path, &self.tools)?;
             self.path = None;
         }
         Ok(())
@@ -1139,7 +1183,7 @@ impl WrapperGuard {
 impl Drop for WrapperGuard {
     fn drop(&mut self) {
         if let Some(path) = self.path.as_deref() {
-            let _ = wrappers::remove_wrapper_dir(path);
+            let _ = wrappers::remove_wrapper_dir_for_tools(path, &self.tools);
         }
     }
 }

@@ -1,13 +1,141 @@
 use crate::policy::SecretSpec;
 use anyhow::{bail, Context, Result};
 use std::collections::HashMap;
-use std::process::Command;
+use std::io::Read;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
+
+const MAX_SECRET_BYTES: usize = 16 * 1024;
+const HELPER_POLL_SLICE: Duration = Duration::from_millis(10);
 
 /// Secrets held by the supervisor for upstream authentication and log redaction.
 pub struct SecretVault {
     values: HashMap<String, Zeroizing<String>>,
     scrubbed_vars: Vec<String>,
+}
+
+fn strip_one_line_ending(value: &mut Zeroizing<String>) {
+    if value.ends_with('\n') {
+        value.pop();
+        if value.ends_with('\r') {
+            value.pop();
+        }
+    }
+}
+
+fn run_secret_command(
+    name: &str,
+    program: &str,
+    args: &[String],
+    timeout: Duration,
+) -> Result<Zeroizing<String>> {
+    if timeout.is_zero() {
+        bail!("secret helper timeout for {name} must be positive");
+    }
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| anyhow::anyhow!("failed to start secret helper for {name}"))?;
+
+    let mut stdout = child
+        .stdout
+        .take()
+        .context("failed to capture secret helper stdout")?;
+    let reader = std::thread::spawn(move || -> std::io::Result<Zeroizing<Vec<u8>>> {
+        let mut buf = Zeroizing::new(Vec::new());
+        let mut chunk = Zeroizing::new([0_u8; 1024]);
+        loop {
+            let n = stdout.read(&mut chunk[..])?;
+            if n == 0 {
+                break;
+            }
+            if buf.len() + n > MAX_SECRET_BYTES + 1 {
+                let remaining = MAX_SECRET_BYTES + 1 - buf.len();
+                buf.extend_from_slice(&chunk[..remaining]);
+                break;
+            }
+            buf.extend_from_slice(&chunk[..n]);
+        }
+        Ok(buf)
+    });
+
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = reader.join();
+                    bail!(
+                        "secret helper for {name} timed out after {}s",
+                        timeout.as_secs()
+                    );
+                }
+                std::thread::sleep(HELPER_POLL_SLICE);
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = reader.join();
+                bail!("failed waiting for secret helper for {name}");
+            }
+        }
+    };
+
+    let raw = reader
+        .join()
+        .map_err(|_| anyhow::anyhow!("secret helper reader failed for {name}"))?
+        .map_err(|_| anyhow::anyhow!("failed reading secret helper output for {name}"))?;
+    if !status.success() {
+        bail!("secret helper for {name} exited with {status}");
+    }
+    if raw.len() > MAX_SECRET_BYTES {
+        bail!("secret helper output for {name} exceeded maximum size");
+    }
+    let mut raw = raw;
+    let bytes = std::mem::take(&mut *raw);
+    let mut value = match String::from_utf8(bytes) {
+        Ok(text) => Zeroizing::new(text),
+        Err(error) => {
+            let _scrub = Zeroizing::new(error.into_bytes());
+            bail!("secret helper output for {name} is not valid UTF-8");
+        }
+    };
+    strip_one_line_ending(&mut value);
+    Ok(value)
+}
+
+fn keychain_lookup_command(service: &str, account: &str) -> (&'static str, Vec<String>) {
+    if cfg!(target_os = "macos") {
+        (
+            "security",
+            vec![
+                "find-generic-password".to_owned(),
+                "-s".to_owned(),
+                service.to_owned(),
+                "-a".to_owned(),
+                account.to_owned(),
+                "-w".to_owned(),
+            ],
+        )
+    } else {
+        (
+            "secret-tool",
+            vec![
+                "lookup".to_owned(),
+                "service".to_owned(),
+                service.to_owned(),
+                "account".to_owned(),
+                account.to_owned(),
+            ],
+        )
+    }
 }
 
 impl SecretVault {
@@ -17,7 +145,13 @@ impl SecretVault {
 
         for (name, spec) in specs {
             let value = match spec.source.as_str() {
-                "env" if spec.path.is_none() => {
+                "env"
+                    if spec.path.is_none()
+                        && spec.command.is_none()
+                        && spec.args.is_empty()
+                        && spec.service.is_none()
+                        && spec.account.is_none() =>
+                {
                     let var = spec.var.as_ref().context("env secret requires var")?;
                     let value = Zeroizing::new(std::env::var(var).map_err(|_| {
                         anyhow::anyhow!("failed to load secret {name} from environment")
@@ -27,19 +161,62 @@ impl SecretVault {
                     }
                     value
                 }
-                "file" if spec.var.is_none() => {
+                "file"
+                    if spec.var.is_none()
+                        && spec.command.is_none()
+                        && spec.args.is_empty()
+                        && spec.service.is_none()
+                        && spec.account.is_none() =>
+                {
                     let path = spec.path.as_ref().context("file secret requires path")?;
                     let mut value = Zeroizing::new(
                         std::fs::read_to_string(path)
                             .with_context(|| format!("failed to load secret {name} from file"))?,
                     );
-                    if value.ends_with('\n') {
-                        value.pop();
-                        if value.ends_with('\r') {
-                            value.pop();
-                        }
-                    }
+                    strip_one_line_ending(&mut value);
                     value
+                }
+                "command"
+                    if spec.var.is_none()
+                        && spec.path.is_none()
+                        && spec.service.is_none()
+                        && spec.account.is_none() =>
+                {
+                    let program = spec
+                        .command
+                        .as_deref()
+                        .filter(|cmd| !cmd.is_empty())
+                        .context("command secret requires command")?;
+                    run_secret_command(
+                        name,
+                        program,
+                        &spec.args,
+                        Duration::from_secs(spec.timeout_secs),
+                    )?
+                }
+                "keychain"
+                    if spec.var.is_none()
+                        && spec.path.is_none()
+                        && spec.command.is_none()
+                        && spec.args.is_empty() =>
+                {
+                    let service = spec
+                        .service
+                        .as_deref()
+                        .filter(|s| !s.is_empty())
+                        .context("keychain secret requires service")?;
+                    let account = spec
+                        .account
+                        .as_deref()
+                        .filter(|a| !a.is_empty())
+                        .context("keychain secret requires account")?;
+                    let (program, args) = keychain_lookup_command(service, account);
+                    run_secret_command(
+                        name,
+                        program,
+                        &args,
+                        Duration::from_secs(spec.timeout_secs),
+                    )?
                 }
                 _ => bail!("invalid source or fields for secret {name}"),
             };
@@ -102,6 +279,11 @@ mod tests {
             source: "env".into(),
             var: Some(var.into()),
             path: None,
+            command: None,
+            args: Vec::new(),
+            service: None,
+            account: None,
+            timeout_secs: 10,
             scrub_from_child,
         }
     }
@@ -111,6 +293,25 @@ mod tests {
             source: "file".into(),
             var: None,
             path: Some(path),
+            command: None,
+            args: Vec::new(),
+            service: None,
+            account: None,
+            timeout_secs: 10,
+            scrub_from_child: true,
+        }
+    }
+
+    fn command_spec(command: &str, args: &[&str], timeout_secs: u64) -> SecretSpec {
+        SecretSpec {
+            source: "command".into(),
+            var: None,
+            path: None,
+            command: Some(command.to_owned()),
+            args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+            service: None,
+            account: None,
+            timeout_secs,
             scrub_from_child: true,
         }
     }
@@ -217,5 +418,95 @@ mod tests {
             vault.redact("abcdefghijk 1234567 秘密 abcdefgh"),
             "[REDACTED_SECRET] 1234567 秘密 [REDACTED_SECRET]"
         );
+    }
+
+    #[test]
+    fn command_secret_loads_trimmed_value_and_fails_closed_on_error_or_timeout() {
+        let ok_specs = HashMap::from([(
+            "tok".to_owned(),
+            command_spec("printf", &["helper-secret-value\\n"], 5),
+        )]);
+        let vault = SecretVault::load(&ok_specs).unwrap();
+        assert_eq!(vault.get("tok"), Some("helper-secret-value"));
+        assert_eq!(
+            vault.redact("header=helper-secret-value"),
+            "header=[REDACTED_SECRET]"
+        );
+
+        let crlf_specs = HashMap::from([(
+            "tok".to_owned(),
+            command_spec("printf", &["helper-crlf-token\\r\\n"], 5),
+        )]);
+        assert_eq!(
+            SecretVault::load(&crlf_specs).unwrap().get("tok"),
+            Some("helper-crlf-token")
+        );
+
+        // Non-zero exit fails closed without echoing helper args or stderr.
+        let fail_specs = HashMap::from([(
+            "tok".to_owned(),
+            command_spec(
+                "sh",
+                &[
+                    "-c",
+                    "echo leaked-stderr >&2; echo leaked-stdout; exit 7",
+                    "sensitive-arg",
+                ],
+                5,
+            ),
+        )]);
+        let err = SecretVault::load(&fail_specs).err().unwrap().to_string();
+        assert!(!err.contains("leaked-stderr"));
+        assert!(!err.contains("leaked-stdout"));
+        assert!(!err.contains("sensitive-arg"));
+
+        // Timeout kills the helper and fails closed.
+        let slow_specs = HashMap::from([("tok".to_owned(), command_spec("sleep", &["10"], 1))]);
+        let start = Instant::now();
+        let err = SecretVault::load(&slow_specs).err().unwrap().to_string();
+        assert!(err.contains("timed out"));
+        assert!(start.elapsed() < Duration::from_secs(5));
+
+        // Invalid whitespace / bearer chars rejected just like file source.
+        let bad_specs = HashMap::from([(
+            "tok".to_owned(),
+            command_spec("printf", &["bad token\\n"], 5),
+        )]);
+        assert!(SecretVault::load(&bad_specs).is_err());
+
+        // Never invokes a shell.
+        let no_shell = HashMap::from([(
+            "tok".to_owned(),
+            command_spec("printf", &["literal$(echo_no_shell)"], 5),
+        )]);
+        assert_eq!(
+            SecretVault::load(&no_shell).unwrap().get("tok"),
+            Some("literal$(echo_no_shell)")
+        );
+    }
+
+    #[test]
+    fn keychain_lookup_command_uses_argv_only_without_secret_material() {
+        let (program, args) = keychain_lookup_command("legiron-github", "frost");
+        if cfg!(target_os = "macos") {
+            assert_eq!(program, "security");
+            assert_eq!(
+                args,
+                vec![
+                    "find-generic-password",
+                    "-s",
+                    "legiron-github",
+                    "-a",
+                    "frost",
+                    "-w"
+                ]
+            );
+        } else {
+            assert_eq!(program, "secret-tool");
+            assert_eq!(
+                args,
+                vec!["lookup", "service", "legiron-github", "account", "frost"]
+            );
+        }
     }
 }

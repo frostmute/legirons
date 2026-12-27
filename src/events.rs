@@ -27,6 +27,8 @@ pub struct EnforcementCapability {
 pub struct EnforcementManifest {
     pub audit: EnforcementCapability,
     pub git: EnforcementCapability,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub cli_tools: std::collections::BTreeMap<String, EnforcementCapability>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mcp_http_proxy: Option<EnforcementCapability>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -50,6 +52,7 @@ impl Default for EnforcementManifest {
                 mechanism: "managed_path_wrapper",
                 scope: "git resolved through the supplied child PATH",
             },
+            cli_tools: std::collections::BTreeMap::new(),
             mcp_http_proxy: None,
             credential_broker: None,
             isolation: None,
@@ -436,6 +439,11 @@ mod tests {
             source: "file".into(),
             var: None,
             path: Some(path),
+            command: None,
+            args: Vec::new(),
+            service: None,
+            account: None,
+            timeout_secs: 10,
             scrub_from_child: true,
         };
         let vault = Arc::new(

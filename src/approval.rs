@@ -1323,6 +1323,11 @@ mod prompt_redaction_tests {
                     source: "file".into(),
                     var: None,
                     path: Some(path),
+                    command: None,
+                    args: Vec::new(),
+                    service: None,
+                    account: None,
+                    timeout_secs: 10,
                     scrub_from_child: true,
                 },
             )]))

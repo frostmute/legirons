@@ -34,8 +34,8 @@ fn main() -> ExitCode {
         };
     }
 
-    if wrappers::detect_wrapper_mode() {
-        return run_git_wrapper();
+    if let Some(tool) = wrappers::detect_wrapper_tool() {
+        return run_tool_wrapper(&tool);
     }
 
     let cli = cli::CliArgs::parse();
@@ -184,7 +184,7 @@ fn exit_status_code(status: std::process::ExitStatus) -> ExitCode {
     ExitCode::from((128 + signal).min(255) as u8)
 }
 
-fn run_git_wrapper() -> ExitCode {
+fn run_tool_wrapper(tool: &str) -> ExitCode {
     let socket = match std::env::var_os("LEGIRON_CONTROL_SOCKET") {
         Some(value) => PathBuf::from(value),
         None => return fail("LEGIRON_CONTROL_SOCKET is not set; refusing intercepted action"),
@@ -197,24 +197,28 @@ fn run_git_wrapper() -> ExitCode {
         Ok(path) => path,
         Err(_) => return fail("cannot determine current directory; refusing intercepted action"),
     };
-    let expected_executable = match wrappers::discover_real_binary("git") {
+    let expected_executable = match wrappers::discover_real_binary(tool) {
         Some(path) => path,
-        None => return fail("cannot resolve real git executable; refusing intercepted action"),
+        None => {
+            return fail(&format!(
+                "cannot resolve real {tool} executable; refusing intercepted action"
+            ))
+        }
     };
 
     let execution_args: Vec<OsString> = std::env::args_os().skip(1).collect();
     let mut logical_argv = Vec::with_capacity(execution_args.len() + 1);
-    logical_argv.push("git".to_owned());
+    logical_argv.push(tool.to_owned());
     for argument in &execution_args {
         let Some(argument) = argument.to_str() else {
-            return fail(
-                "non-UTF-8 git argument cannot be authorized; refusing intercepted action",
-            );
+            return fail(&format!(
+                "non-UTF-8 {tool} argument cannot be authorized; refusing intercepted action"
+            ));
         };
         logical_argv.push(argument.to_owned());
     }
 
-    let response = match ipc::connect_and_request(&socket, &token, "git", &logical_argv, &cwd) {
+    let response = match ipc::connect_and_request(&socket, &token, tool, &logical_argv, &cwd) {
         Ok(response) => response,
         Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
             return fail("invalid control plane response; refusing intercepted action")
@@ -240,24 +244,26 @@ fn run_git_wrapper() -> ExitCode {
             if authorization.executable != expected_executable
                 || !valid_resolved_executable(&authorization.executable)
             {
-                return fail(
-                    "control plane returned a mismatched git executable; refusing intercepted action",
-                );
+                return fail(&format!(
+                    "control plane returned a mismatched {tool} executable; refusing intercepted action"
+                ));
             }
-            let error = std::process::Command::new(&authorization.executable)
-                .args(&execution_args)
-                .exec();
+            let mut cmd = std::process::Command::new(&authorization.executable);
+            if tool != "git" {
+                cmd.arg0(tool);
+            }
+            let error = cmd.args(&execution_args).exec();
             fail(&format!(
-                "cannot execute resolved git '{}': {error}",
+                "cannot execute resolved {tool} '{}': {error}",
                 authorization.executable.display()
             ))
         }
         "deny" => {
-            let operation = policy::git_operation(&logical_argv);
+            let operation = policy::cli_operation(tool, &logical_argv);
             if operation.is_empty() {
-                eprintln!("legiron: blocked `git`");
+                eprintln!("legiron: blocked `{tool}`");
             } else {
-                eprintln!("legiron: blocked `git {operation}`");
+                eprintln!("legiron: blocked `{tool} {operation}`");
             }
             eprintln!(
                 "rule: {}",
@@ -737,16 +743,6 @@ fn run_policy_explain(file: &Path, action: &[String], json: bool) -> ExitCode {
         Err(error) => return fail(&format!("{error:#}")),
     };
     let explanation = match action.first().map(String::as_str) {
-        Some("git") => {
-            let operation = policy::git_operation(action);
-            let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-            engine.explain(&policy::Action {
-                tool: "git".to_owned(),
-                operation,
-                argv: action.to_vec(),
-                cwd,
-            })
-        }
         Some("mcp") => {
             if action.len() != 3 && action.len() != 4 {
                 return fail(
@@ -763,13 +759,23 @@ fn run_policy_explain(file: &Path, action: &[String], json: bool) -> ExitCode {
             };
             engine.explain_mcp_with_args(&action[1], &action[2], parsed_args.as_ref())
         }
+        Some(tool) if engine.is_supported_cli_tool(tool) => {
+            let operation = policy::cli_operation(tool, action);
+            let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+            engine.explain(&policy::Action {
+                tool: tool.to_owned(),
+                operation,
+                argv: action.to_vec(),
+                cwd,
+            })
+        }
         Some(other) => {
             return fail(&format!(
-                "unsupported tool `{other}`; expected `git <args...>` or `mcp <server> <tool>`"
+                "unsupported tool `{other}`; expected a supported CLI tool (e.g. git, gh, npm, cargo, kubectl, terraform) or `mcp <server> <tool>`"
             ));
         }
         None => {
-            return fail("usage: legiron policy explain <file> <git ... | mcp <server> <tool>>")
+            return fail("usage: legiron policy explain <file> <tool ... | mcp <server> <tool>>")
         }
     };
     if json {
