@@ -2,7 +2,7 @@
 
 ## Scope
 
-This document describes the current unprivileged, local LegIrons supervisor on `master` (post-`v0.1.0`). Default mode is **not** a sandbox; opt-in `--isolate` on Linux adds a scoped `bubblewrap` namespace boundary (see [ISOLATE_DESIGN.md](ISOLATE_DESIGN.md)).
+This document describes the current unprivileged, local LegIrons supervisor at `v0.2.0`. Default mode is **not** a sandbox; opt-in `--isolate` on Linux adds a scoped `bubblewrap` namespace boundary (see [ISOLATE_DESIGN.md](ISOLATE_DESIGN.md)).
 
 > A same-UID process cannot be perfectly contained by a same-UID userspace supervisor without relying on stronger OS isolation primitives.
 

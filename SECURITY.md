@@ -14,7 +14,8 @@ Include:
 
 | Version | Supported |
 | --- | --- |
-| `0.1.x` / `master` (Linux) | Best-effort pre-1.0 fixes |
+| `0.2.x` / `master` (Linux) | Best-effort pre-1.0 fixes |
+| `0.1.x` | End of life; upgrade to `0.2.x` |
 
 Non-Linux platforms (macOS, BSD, Windows/WSL) are not officially supported before v1.0.
 

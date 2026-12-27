@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-26
+
 ### Added
 - Guided agent setup (`legiron setup [--profile generic|claude-code|codex] [--output <path>] [--edit] [--isolate]`), console enforcement explanations, and post-run review summary in `legiron runs show` (#62).
 - Generalized policy-driven CLI interception (`[cli.<tool>]`, built-in profiles for `gh`, `npm`, `cargo`, `kubectl`, and `terraform` alongside `git`, multicall symlinks, `LEGIRON_WRAPPED_TOOLS`, `enforcement.cli_tools` manifest entries, `policy explain` support for CLI tools, and `--isolate` overlays for dedicated non-symlink binaries) (#20).
@@ -19,7 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Argument-level MCP policy rules (`arg_rules` with JSON pointer `eq`, `in`, `glob`, `lt`, `gt`, policy `version = 2` compatible with `version = 1`), failing closed on type mismatches (#22).
 - Opt-in `--isolate` Linux bubblewrap design (`docs/ISOLATE_DESIGN.md`), fail-closed launcher (`src/isolate.rs`), `/usr/bin/git` read-only overlay, Unix-socket-to-loopback MCP bridge, and live namespace regression tests (`tests/isolate.rs`) (#24).
 - Read-only `legiron runs list`, `legiron runs show <run-id>`, and `legiron runs tail <run-id>` commands for inspecting stored runs (#45).
-- Showcase website under `site/` with workflow demo video, GitHub Pages deployment workflow `.github/workflows/pages.yml`, and DCO attestation doc (#41, #63).
+- Showcase website under `site/` with workflow demo video, GitHub Pages deployment workflow `.github/workflows/pages.yml`, README hero screenshot and inline demo GIF, Acknowledgements section, and DCO attestation doc (#41, #63).
 
 ### Changed
 - Stricter built-in Git defaults: force-pushes (`push.force`), destructive local ops (`reset.hard`, `clean.force`, `branch.delete_force`, `stash.drop`, `stash.clear`, `reflog.expire`, `gc.prune_now`, `filter-branch`, `filter-repo`, `checkout.discard`, `restore.discard`), and inline `-c alias.*` expansions / shell aliases (`alias.shell`) now require approval by default (#21).
