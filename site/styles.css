@@ -411,6 +411,30 @@ main {
   line-height: 1.62;
 }
 
+.demo-video {
+  margin: 0;
+  overflow: hidden;
+  border: 1px solid var(--line-strong);
+  border-radius: 18px;
+  background: #070a09;
+  box-shadow: 0 24px 80px rgba(0, 0, 0, 0.34);
+}
+
+.demo-video video {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  background: #070a09;
+}
+
+.demo-video__caption {
+  padding: 13px 18px;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 0.68rem;
+  letter-spacing: 0.12em;
+}
+
 .eyebrow {
   margin-bottom: 14px;
   color: var(--enforced);

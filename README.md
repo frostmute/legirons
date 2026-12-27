@@ -4,6 +4,10 @@
 
 LegIrons is an unprivileged Unix supervisor for local AI coding agents and commands. It enforces the lifecycle of a root child and members remaining in its original process group, writes durable local JSONL audit logs, and **cooperatively intercepts** Git commands resolved through a managed child `PATH` and MCP traffic routed through its optional loopback proxy.
 
+## Full workflow demo
+
+Watch the [complete terminal walkthrough](https://frostmute.github.io/legirons/#demo), from policy setup and validation through an approval and post-run audit review. [Download the MP4](https://frostmute.github.io/legirons/assets/legirons-workflow-demo.mp4).
+
 > **What LegIrons is / is not**
 > - **Is:** a local process-group supervisor, durable audit recorder, one-shot human approval gate (terminal + localhost web console), cooperative Git/MCP policy mediator, and optional Linux `bubblewrap` namespace isolation.
 > - **Is not:** a universal same-UID sandbox in the default mode, tamper-proof audit storage, or protection from root/kernel compromise. Cooperative wrappers and proxies can be bypassed unless isolation closes those paths. See [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) and [docs/GUARANTEES.md](docs/GUARANTEES.md).
