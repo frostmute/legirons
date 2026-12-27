@@ -1,10 +1,22 @@
 # LegIrons
 
+<p align="center"><a href="https://frostmute.github.io/legirons/">Project site</a> · <a href="https://github.com/frostmute/legirons/releases">Releases</a> · <a href="https://github.com/frostmute/legirons/blob/master/docs/GUARANTEES.md">Guarantees</a></p>
+
 LegIrons is an unprivileged Unix supervisor for local AI coding agents and commands. It enforces the lifecycle of a root child and members remaining in its original process group, writes durable local JSONL audit logs, and **cooperatively intercepts** Git commands resolved through a managed child `PATH` and MCP traffic routed through its optional loopback proxy.
 
 > **What LegIrons is / is not**
-> - **Is:** a local process-group supervisor, durable audit recorder, one-shot human approval gate (terminal + localhost web console), and cooperative Git/MCP policy mediator.
-> - **Is not:** a same-UID sandbox, network firewall, filesystem boundary, or tamper-proof audit store. A malicious same-UID process can bypass cooperative wrappers and proxies. See [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) and [docs/GUARANTEES.md](docs/GUARANTEES.md).
+> - **Is:** a local process-group supervisor, durable audit recorder, one-shot human approval gate (terminal + localhost web console), cooperative Git/MCP policy mediator, and optional Linux `bubblewrap` namespace isolation.
+> - **Is not:** a universal same-UID sandbox in the default mode, tamper-proof audit storage, or protection from root/kernel compromise. Cooperative wrappers and proxies can be bypassed unless isolation closes those paths. See [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) and [docs/GUARANTEES.md](docs/GUARANTEES.md).
+
+## Capabilities
+
+- **Run supervision:** starts and waits for a root child, forwards SIGINT/SIGTERM, and cleans up processes remaining in its original process group.
+- **Policy and approvals:** built-in Git rules plus editable TOML policy for Git and MCP; exact-action, one-shot approvals in the terminal or local web console.
+- **MCP:** policy mediation for Streamable HTTP proxy traffic and supervisor-managed stdio MCP servers; secret scrubbing/injection and bounded event logging.
+- **Run history:** durable JSONL audit events with `runs list`, `runs show`, `runs tail`, and safe `runs prune`.
+- **Optional Linux isolation:** `--isolate` uses `bubblewrap` user, mount, PID, IPC, UTS, and network namespaces and fails closed when unavailable. It exposes the current project directory and blocks direct network access; see [docs/ISOLATE_DESIGN.md](docs/ISOLATE_DESIGN.md).
+
+Isolation is opt-in because its private network namespace changes workflows that need outbound network access. Default Git/MCP mediation is cooperative, not a kernel-enforced boundary.
 
 ## Install
 
@@ -31,6 +43,16 @@ gh attestation verify legiron-<version>-<target>.tar.gz --repo frostmute/legiron
 
 ## Quickstart
 
+For an agent-specific policy, start with the guided setup:
+
+```bash
+legiron setup
+legiron policy check ./legiron.toml
+legiron run --policy ./legiron.toml claude
+```
+
+Setup leaves the TOML file visible and editable. Add `--isolate` to the printed run command only when the task can work without direct network access.
+
 Run any command under supervision with built-in Git policy:
 
 ```bash
@@ -55,7 +77,7 @@ Every run also prints a one-time localhost console URL with a random fragment to
 legiron: operator console: http://127.0.0.1:<ephemeral-port>/#token=<console-token>
 ```
 
-## Minimal policy example
+## Policy example
 
 Pass a version-1 TOML policy explicitly to enable custom Git rules, MCP proxying, and secret scrubbing/injection:
 
@@ -110,7 +132,9 @@ Completed and active runs are stored under `$XDG_STATE_HOME/legiron/runs/<run-id
 - [docs/MCP.md](docs/MCP.md) — policy rules, cooperative MCP proxy, secret handling, redaction limits, and embedded-supervisor requirements
 - [docs/CONSOLE.md](docs/CONSOLE.md) — operator console security model, HTTP bounds, and local demonstration checklist
 - [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) — actors, trust boundaries, and terminology rules
-- [docs/ISOLATION_OPTIONS.md](docs/ISOLATION_OPTIONS.md) — future opt-in hardened Linux isolation options (none implemented yet)
+- [docs/ISOLATE_DESIGN.md](docs/ISOLATE_DESIGN.md) — implemented opt-in Linux isolation design
+- [docs/ISOLATION_OPTIONS.md](docs/ISOLATION_OPTIONS.md) — isolation alternatives and future directions
+- [Project site](https://frostmute.github.io/legirons/) — interactive overview, architecture, and quickstart
 
 ## Contributing & License
 
