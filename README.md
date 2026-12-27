@@ -2,11 +2,23 @@
 
 <p align="center"><a href="https://frostmute.github.io/legirons/">Project site</a> · <a href="https://github.com/frostmute/legirons/releases">Releases</a> · <a href="https://github.com/frostmute/legirons/blob/master/docs/GUARANTEES.md">Guarantees</a></p>
 
+<p align="center">
+  <a href="https://frostmute.github.io/legirons/">
+    <img src="site/assets/legirons-hero.png" alt="LegIrons — Put local agents in irons." width="100%" />
+  </a>
+</p>
+
 LegIrons is an unprivileged Unix supervisor for local AI coding agents and commands. It enforces the lifecycle of a root child and members remaining in its original process group, writes durable local JSONL audit logs, and **cooperatively intercepts** CLI tools (`git`, `gh`, `npm`, `cargo`, `kubectl`, `terraform`, plus custom `[cli.<tool>]` rules) resolved through a managed child `PATH` and MCP traffic routed through its optional loopback proxy (Streamable HTTP and supervisor-managed `stdio` servers).
 
 ## Full workflow demo
 
-Watch the [complete terminal walkthrough](https://frostmute.github.io/legirons/#demo), from policy setup and validation through an approval and post-run audit review. [Download the MP4](https://frostmute.github.io/legirons/assets/legirons-workflow-demo.mp4).
+<p align="center">
+  <a href="https://frostmute.github.io/legirons/#demo">
+    <img src="site/assets/legirons-workflow-demo.gif" alt="LegIrons terminal workflow demo: setup, policy check, one-shot approval, and post-run audit review." width="100%" />
+  </a>
+</p>
+
+Watch the [complete terminal walkthrough](https://frostmute.github.io/legirons/#demo) with full controls, from policy setup and validation through an approval and post-run audit review. [Download the 1080p MP4](https://frostmute.github.io/legirons/assets/legirons-workflow-demo.mp4).
 
 > **What LegIrons is / is not**
 > - **Is:** a local process-group supervisor, durable audit recorder, one-shot human approval gate (terminal + localhost web console), cooperative CLI/MCP policy mediator, and optional Linux `bubblewrap` namespace isolation.
@@ -151,6 +163,14 @@ Completed and active runs are stored under `$XDG_STATE_HOME/legiron/runs/<run-id
 - [docs/ISOLATE_DESIGN.md](docs/ISOLATE_DESIGN.md) — implemented opt-in Linux isolation design
 - [docs/ISOLATION_OPTIONS.md](docs/ISOLATION_OPTIONS.md) — isolation alternatives and future directions
 - [Project site](https://frostmute.github.io/legirons/) — interactive overview, architecture, and quickstart
+
+## Acknowledgements
+
+LegIrons is built from scratch without vendored third-party application code, standing on the following open-source crates, tools, and standards:
+
+- **Rust crates** ([Cargo.toml](Cargo.toml)): [`clap`](https://crates.io/crates/clap), [`serde`](https://crates.io/crates/serde), [`serde_json`](https://crates.io/crates/serde_json), [`toml`](https://crates.io/crates/toml), [`anyhow`](https://crates.io/crates/anyhow), [`rustls`](https://crates.io/crates/rustls), [`ureq`](https://crates.io/crates/ureq), [`libc`](https://crates.io/crates/libc), [`sha2`](https://crates.io/crates/sha2), [`subtle`](https://crates.io/crates/subtle), [`uuid`](https://crates.io/crates/uuid), [`zeroize`](https://crates.io/crates/zeroize), [`dirs`](https://crates.io/crates/dirs), [`jiff`](https://crates.io/crates/jiff), and [`tempfile`](https://crates.io/crates/tempfile) (dev). See `Cargo.lock` and [deny.toml](deny.toml) for the full dependency graph and license checks.
+- **System & protocol building blocks:** [`bubblewrap`](https://github.com/containers/bubblewrap) (`bwrap`) for opt-in Linux namespace isolation, the [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) and its [Python SDK](https://github.com/modelcontextprotocol/python-sdk) (used in CI smoke tests), and platform credential helpers (`secret-tool` / libsecret on Linux, `security` on macOS).
+- **Tooling & standards:** [Keep a Changelog](https://keepachangelog.com/), [Semantic Versioning](https://semver.org/), [Developer Certificate of Origin](https://developercertificate.org/), [`cargo-deny`](https://github.com/EmbarkStudios/cargo-deny), GitHub Actions build-provenance attestations, and the showcase site webfonts (`Space Grotesk`, `Inter`, and `JetBrains Mono`).
 
 ## Contributing & License
 
