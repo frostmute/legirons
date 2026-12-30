@@ -96,10 +96,9 @@
             <span>Try the live gate</span>
             <svg viewBox="0 0 20 20" width="16" height="16" fill="none" aria-hidden="true"><path d="M4 10h12m0 0l-4.5-4.5M16 10l-4.5 4.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
           </a>
-          <button class="btn btn--ghost" type="button" data-copy="cargo build --locked --release">
-            <span class="mono">$ cargo build --locked --release</span>
-            <svg class="icon-copy" viewBox="0 0 20 20" width="15" height="15" fill="none" aria-hidden="true"><rect x="7" y="7" width="9" height="9" rx="2" stroke="currentColor" stroke-width="1.6"/><path d="M13 7V5.5A1.5 1.5 0 0 0 11.5 4h-6A1.5 1.5 0 0 0 4 5.5v6A1.5 1.5 0 0 0 5.5 13H7" stroke="currentColor" stroke-width="1.6"/></svg>
-          </button>
+          <a class="btn btn--ghost" href="#quickstart">
+            <span>Install v0.2.0</span>
+          </a>
         </div>
 
         <div class="hero__signals hero-in hero-in--4" aria-label="Core enforcement levels">
@@ -542,9 +541,9 @@
         <div class="section-head reveal">
           <div>
             <p class="eyebrow">05 &mdash; Quickstart &amp; policy</p>
-            <h2>Compile once. Supervise anything.</h2>
+            <h2>Install the binary. Supervise a shell.</h2>
           </div>
-          <p class="section-sub">Requires Linux (macOS/WSL deferred until after v1.0) and Rust <code>1.100.0</code> from source, or prebuilt Linux <code>x86_64</code>/<code>aarch64</code> release tarballs. No daemon, no Node (optional <code>bwrap</code> only for <code>--isolate</code>).</p>
+          <p class="section-sub">Linux only (macOS/WSL after v1.0). <code>v0.2.0</code> is best-effort, before 1.0. The <code>gnu</code> tarball is the path on glibc. Rust <code>1.100.0</code> is only required to build from source. No daemon. <code>bwrap</code> is optional, and only for <code>--isolate</code>.</p>
         </div>
 
         <div class="qs-grid">
@@ -552,6 +551,7 @@
           <div class="qs-card reveal">
             <div class="tabs" role="tablist" aria-label="Quickstart commands">
               <button class="tab is-active" type="button" role="tab" aria-selected="true" data-tab="install">Install</button>
+              <button class="tab" type="button" role="tab" aria-selected="false" data-tab="try">Try</button>
               <button class="tab" type="button" role="tab" aria-selected="false" data-tab="setup">Setup</button>
               <button class="tab" type="button" role="tab" aria-selected="false" data-tab="run">Run</button>
               <button class="tab" type="button" role="tab" aria-selected="false" data-tab="review">Review</button>
@@ -559,17 +559,25 @@
 
             <div class="code-box mono" id="qs-code-box">
               <div class="code-box__bar">
-                <span class="dim" id="qs-label">build from source or verify prebuilt release tarball</span>
+                <span class="dim" id="qs-label">Linux tarball into ~/.local/bin (glibc x86_64)</span>
                 <button class="copy-mini" type="button" id="qs-copy">Copy</button>
               </div>
-              <pre><code id="qs-code">cargo build --locked --release
-# Output: ./target/release/legiron
-# Release tarballs include SHA256SUMS + gh attestation verify</code></pre>
+              <pre><code id="qs-code">ver=v0.2.0
+target=x86_64-unknown-linux-gnu
+dir="${HOME}/.cache/legiron"
+mkdir -p "${dir}" "${HOME}/.local/bin"
+curl -fsSL -o "${dir}/legiron-${ver}-${target}.tar.gz" \
+  "https://github.com/frostmute/legirons/releases/download/${ver}/legiron-${ver}-${target}.tar.gz"
+curl -fsSL -o "${dir}/SHA256SUMS" \
+  "https://github.com/frostmute/legirons/releases/download/${ver}/SHA256SUMS"
+( cd "${dir}" && sha256sum -c SHA256SUMS --ignore-missing )
+tar -xzf "${dir}/legiron-${ver}-${target}.tar.gz" -C "${dir}"
+install -m 755 "${dir}/legiron-${ver}-${target}/legiron" "${HOME}/.local/bin/legiron"</code></pre>
             </div>
 
             <div class="qs-verify mono">
-              <span class="dim">Verify suite:</span>
-              <code>cargo test --locked --all-targets -- --test-threads=1</code>
+              <span class="dim">Trial reports:</span>
+              <a href="https://github.com/frostmute/legirons/issues/65">pinned issue #65</a>
             </div>
 
             <div class="qs-notes">

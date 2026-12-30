@@ -592,8 +592,12 @@
   /* ── 8. Quickstart Tabs ───────────────────────────────────── */
   const qsSnippets = {
     install: {
-      label: 'build from source or verify prebuilt release tarball',
-      code: 'cargo build --locked --release\n# Output: ./target/release/legiron\n# Release tarballs include SHA256SUMS + gh attestation verify',
+      label: 'Linux tarball into ~/.local/bin (glibc x86_64)',
+      code: 'ver=v0.2.0\ntarget=x86_64-unknown-linux-gnu\ndir="${HOME}/.cache/legiron"\nmkdir -p "${dir}" "${HOME}/.local/bin"\ncurl -fsSL -o "${dir}/legiron-${ver}-${target}.tar.gz" \\\n  "https://github.com/frostmute/legirons/releases/download/${ver}/legiron-${ver}-${target}.tar.gz"\ncurl -fsSL -o "${dir}/SHA256SUMS" \\\n  "https://github.com/frostmute/legirons/releases/download/${ver}/SHA256SUMS"\n( cd "${dir}" && sha256sum -c SHA256SUMS --ignore-missing )\ntar -xzf "${dir}/legiron-${ver}-${target}.tar.gz" -C "${dir}"\ninstall -m 755 "${dir}/legiron-${ver}-${target}/legiron" "${HOME}/.local/bin/legiron"',
+    },
+    try: {
+      label: 'ten minutes, no agent account, in a git checkout',
+      code: 'legiron run sh -c "git status; git diff; git push origin HEAD"\n# a approve once, d deny, k kill the run\nlegiron runs show latest',
     },
     setup: {
       label: 'guided setup, policy validation, and rule explanation',
