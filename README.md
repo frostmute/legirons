@@ -36,7 +36,33 @@ Isolation is opt-in because its private network namespace changes workflows that
 
 ## Install
 
-Requires Linux (macOS/BSD are untested before v1.0).
+Linux only. macOS and WSL are deferred until after a Linux v1.0. `v0.2.x` is best-effort, before 1.0.
+
+### Prebuilt binary
+
+Use the `gnu` tarball on glibc distros (Debian, Ubuntu, Fedora). Use `musl` only if you need it. Other targets: `aarch64-unknown-linux-gnu` and `*-unknown-linux-musl`. Archives, checksums, and build attestations are on the [v0.2.0 release](https://github.com/frostmute/legirons/releases/tag/v0.2.0).
+
+```bash
+ver=v0.2.0
+target=x86_64-unknown-linux-gnu
+dir="${HOME}/.cache/legiron"
+mkdir -p "${dir}" "${HOME}/.local/bin"
+curl -fsSL -o "${dir}/legiron-${ver}-${target}.tar.gz" \
+  "https://github.com/frostmute/legirons/releases/download/${ver}/legiron-${ver}-${target}.tar.gz"
+curl -fsSL -o "${dir}/SHA256SUMS" \
+  "https://github.com/frostmute/legirons/releases/download/${ver}/SHA256SUMS"
+( cd "${dir}" && sha256sum -c SHA256SUMS --ignore-missing )
+tar -xzf "${dir}/legiron-${ver}-${target}.tar.gz" -C "${dir}"
+install -m 755 "${dir}/legiron-${ver}-${target}/legiron" "${HOME}/.local/bin/legiron"
+```
+
+If `legiron` is not found, add `${HOME}/.local/bin` to `PATH`.
+
+Optional attestation check, after [installing the GitHub CLI](https://cli.github.com/):
+
+```bash
+gh attestation verify "${dir}/legiron-${ver}-${target}.tar.gz" --repo frostmute/legirons
+```
 
 ### From source
 
@@ -48,14 +74,20 @@ cargo build --locked --release
 
 The binary is `./target/release/legiron`.
 
-### Prebuilt release binaries
+## Try it in ten minutes
 
-Tag releases build Linux `x86_64`/`aarch64` (`gnu` and `musl`) tarballs with `SHA256SUMS` and GitHub build-provenance attestations via `.github/workflows/release.yml`. Verify before installing:
+No agent account. From a git checkout, built-in Git policy allows `status` and `diff` and stops `push`:
 
 ```bash
-sha256sum -c SHA256SUMS --ignore-missing
-gh attestation verify legiron-<version>-<target>.tar.gz --repo frostmute/legirons
+legiron run sh -c 'git status; git diff; git push origin HEAD'
+legiron runs show latest
 ```
+
+At the prompt, `a` approves that exact command once, `d` denies it, and `k` kills the run. The same decision is on the one-time localhost console URL the run prints.
+
+Trial reports go on the pinned issue: [#65](https://github.com/frostmute/legirons/issues/65). Do not put vulnerability details there. Use Security → Report a vulnerability. Other questions can use [Discussions](https://github.com/frostmute/legirons/discussions).
+
+An agent is the second step, not the first. See [docs/recipes/](docs/recipes/README.md).
 
 ## Quickstart
 
@@ -73,7 +105,7 @@ Setup leaves the TOML file visible and editable. Add `--isolate` to the printed 
 Run any command under supervision with built-in Git policy:
 
 ```bash
-./target/release/legiron run sh -c 'git status; git diff; git push origin main'
+legiron run sh -c 'git status; git diff; git push origin main'
 ```
 
 - Safe read-only Git commands (`status`, `diff`, `log`, `show`, `branch`, `rev-parse`) are allowed.
@@ -155,6 +187,7 @@ Completed and active runs are stored under `$XDG_STATE_HOME/legiron/runs/<run-id
 
 ## Documentation
 
+- [Call for testers](https://github.com/frostmute/legirons/issues/65) — how to try `v0.2.0` and what to report
 - [docs/recipes/](docs/recipes/README.md) — copy-paste recipes for Claude Code, Codex, aider, terminal agents, and generic shells
 - [docs/GUARANTEES.md](docs/GUARANTEES.md) — exact guarantees, non-guarantees, enforcement provenance, shutdown ordering, and verification commands
 - [docs/MCP.md](docs/MCP.md) — policy rules, cooperative MCP proxy, secret handling, redaction limits, and embedded-supervisor requirements
